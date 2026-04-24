@@ -1,0 +1,321 @@
+package cli
+
+import (
+	"fmt"
+	"magi/core"
+	"magi/utils"
+	"strings"
+)
+
+// GLOBAL COMMAND HANDLERS
+
+// handleCreate: create <host|router|switch> <name>
+func handleCreate(parts []string, sim *core.Simulator) {
+	if len(parts) != 3 {
+		fmt.Println("[Error] Usage: create <host|router|switch> <name>")
+		return
+	}
+	typStr := strings.ToLower(parts[1])
+	name := parts[2]
+
+	var t core.NodeType
+	switch typStr {
+	case string(core.NodeTypeHost):
+		t = core.NodeTypeHost
+	case string(core.NodeTypeSwitch):
+		t = core.NodeTypeSwitch
+	case string(core.NodeTypeRouter):
+		t = core.NodeTypeRouter
+	default:
+		fmt.Printf("[Error] Unknown device type '%s'. Must be host, router, or switch.\n", parts[1])
+		return
+	}
+
+	if _, exists := sim.GetNode(name); exists {
+		fmt.Printf("[Error] Node '%s' already exists.\n", name)
+		return
+	}
+
+	node := core.NewNodeBase(name, t)
+	sim.AddNode(node)
+	// Launch the node's concurrent goroutine immediately.
+	go node.Run()
+	fmt.Printf("[OK] Created %s '%s'\n", typStr, name)
+}
+
+// handleLink: link <device1> <device2>
+// Format: "NodeName" or "NodeName:Port"
+func handleLink(parts []string, sim *core.Simulator) {
+	if len(parts) != 3 {
+		fmt.Println("[Error] Usage: link <device1> <device2>")
+		return
+	}
+	epA, epB := parts[1], parts[2]
+	nodeA := strings.Split(epA, ":")[0]
+	nodeB := strings.Split(epB, ":")[0]
+
+	if _, ok := sim.GetNode(nodeA); !ok {
+		fmt.Printf("[Error] Node '%s' not found.\n", nodeA)
+		return
+	}
+	if _, ok := sim.GetNode(nodeB); !ok {
+		fmt.Printf("[Error] Node '%s' not found.\n", nodeB)
+		return
+	}
+
+	// Record as a pending link; Jordan's M1 Link code will materialise it.
+	sim.AddPendingLink(core.PendingLink{EndpointA: epA, EndpointB: epB, DelayMs: 0})
+	fmt.Printf("[OK] Linked %s <-> %s\n", epA, epB)
+}
+
+// handleUnlink: unlink <device1> <device2>
+func handleUnlink(parts []string, sim *core.Simulator) {
+	if len(parts) != 3 {
+		fmt.Println("[Error] Usage: unlink <device1> <device2>")
+		return
+	}
+	epA, epB := parts[1], parts[2]
+
+	removed := sim.RemovePendingLink(epA, epB)
+	if removed {
+		fmt.Printf("[OK] Unlinked %s <-> %s\n", epA, epB)
+	} else {
+		fmt.Printf("[Error] No link found between '%s' and '%s'.\n", epA, epB)
+	}
+}
+
+// handleTopology: topology
+func handleTopology(parts []string, sim *core.Simulator) {
+	nodes := sim.AllNodes()
+	links := sim.AllPendingLinks()
+
+	if len(nodes) == 0 {
+		fmt.Println("[Topology] (empty — no nodes in simulation)")
+		return
+	}
+
+	fmt.Println("╔══════════════════════════════════════╗")
+	fmt.Println("║          Active Topology              ║")
+	fmt.Println("╠══════════════════════════════════════╣")
+
+	hosts := filterNodes(nodes, core.NodeTypeHost)
+	switches := filterNodes(nodes, core.NodeTypeSwitch)
+	routers := filterNodes(nodes, core.NodeTypeRouter)
+
+	if len(hosts) > 0 {
+		fmt.Println("║ Hosts:")
+		for _, n := range hosts {
+			meta := n.GetMeta()
+			ip := meta["ip_address"]
+			if ip == "" {
+				ip = "(no IP)"
+			}
+			fmt.Printf("║   %-10s  IP: %s\n", n.GetName(), ip)
+		}
+	}
+	if len(switches) > 0 {
+		fmt.Println("║ Switches:")
+		for _, n := range switches {
+			fmt.Printf("║   %-10s\n", n.GetName())
+		}
+	}
+	if len(routers) > 0 {
+		fmt.Println("║ Routers:")
+		for _, n := range routers {
+			fmt.Printf("║   %-10s\n", n.GetName())
+		}
+	}
+
+	if len(links) > 0 {
+		fmt.Println("║ Links:")
+		for _, l := range links {
+			delay := ""
+			if l.DelayMs > 0 {
+				delay = fmt.Sprintf(" (delay=%dms)", l.DelayMs)
+			}
+			fmt.Printf("║   %s <-> %s%s\n", l.EndpointA, l.EndpointB, delay)
+		}
+	} else {
+		fmt.Println("║ Links: (none)")
+	}
+
+	fmt.Println("╚══════════════════════════════════════╝")
+}
+
+// handleSave: save [filename]
+func handleSave(parts []string, sim *core.Simulator) {
+	filename := "topology.json"
+	if len(parts) >= 2 {
+		filename = parts[1]
+	}
+	if err := utils.SaveTopology(filename, sim); err != nil {
+		fmt.Printf("[Error] %v\n", err)
+	}
+}
+
+// handleLoad: load [filename]
+func handleLoad(parts []string, sim *core.Simulator) {
+	filename := "topology.json"
+	if len(parts) >= 2 {
+		filename = parts[1]
+	}
+	if err := utils.LoadTopology(filename, sim); err != nil {
+		fmt.Printf("[Error] %v\n", err)
+		return
+	}
+	// Spawn goroutines for any newly loaded nodes.
+	for _, n := range sim.AllNodes() {
+		go n.Run() // safe to call multiple times — NodeBase.Run uses StopChan
+	}
+}
+
+// ─── Node-scoped command handler ─────────────────────────────────────────────
+
+// handleNodeCommand dispatches commands of the form "<NodeName> <verb> [args...]"
+func handleNodeCommand(parts []string, sim *core.Simulator) {
+	nodeName := parts[0]
+	verb := strings.ToLower(parts[1])
+	args := parts[2:]
+
+	node, ok := sim.GetNode(nodeName)
+	if !ok {
+		fmt.Printf("[Error] Node '%s' not found. Use 'topology' to list all nodes.\n", nodeName)
+		return
+	}
+
+	// Validate that the command is appropriate for this node type.
+	if err := validateNodeCommand(node, verb, args); err != nil {
+		fmt.Printf("[Error] %v\n", err)
+		return
+	}
+
+	// Build the full command string for SendCommand.
+	fullCmd := verb
+	if len(args) > 0 {
+		fullCmd = verb + " " + strings.Join(args, " ")
+	}
+
+	result := node.SendCommand(fullCmd)
+	if result != "" {
+		fmt.Println(result)
+	}
+}
+
+// validateNodeCommand enforces which commands are legal for each node type.
+func validateNodeCommand(node core.Node, verb string, args []string) error {
+	t := node.GetType()
+	name := node.GetName()
+
+	hostOnly := map[string]bool{
+		"ping": true, "traceroute": true, "tcp_connect": true,
+		"http_get": true, "http_server": true, "dhcp_discover": true,
+	}
+	routerOnly := map[string]bool{"route": true}
+	switchOnly := map[string]bool{"mac": true}
+	hostRouter := map[string]bool{"arp": true}
+
+	switch {
+	case hostOnly[verb]:
+		if t != core.NodeTypeHost {
+			return fmt.Errorf("command '%s' is only valid for hosts (got %s '%s')", verb, t, name)
+		}
+		return validateHostCommand(verb, args)
+
+	case routerOnly[verb]:
+		if t != core.NodeTypeRouter {
+			return fmt.Errorf("command '%s' is only valid for routers (got %s '%s')", verb, t, name)
+		}
+
+	case switchOnly[verb]:
+		if t != core.NodeTypeSwitch {
+			return fmt.Errorf("command '%s' is only valid for switches (got %s '%s')", verb, t, name)
+		}
+
+	case hostRouter[verb]:
+		if t != core.NodeTypeHost && t != core.NodeTypeRouter {
+			return fmt.Errorf("command '%s' is only valid for hosts or routers (got switch '%s')", verb, name)
+		}
+
+	default:
+		return fmt.Errorf("unknown command '%s'. Type 'help' for available commands", verb)
+	}
+
+	return nil
+}
+
+// validateHostCommand checks argument counts for host-specific commands.
+func validateHostCommand(verb string, args []string) error {
+	switch verb {
+	case "ping":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: <host> ping <ip>")
+		}
+	case "traceroute":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: <host> traceroute <ip>")
+		}
+	case "tcp_connect":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: <host> tcp_connect <ip> <port>")
+		}
+	case "http_get":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: <host> http_get <url>")
+		}
+	case "http_server":
+		if len(args) == 0 || (args[0] != "start" && args[0] != "stop") {
+			return fmt.Errorf("usage: <host> http_server start [file] | <host> http_server stop")
+		}
+	case "dhcp_discover":
+		if len(args) != 0 {
+			return fmt.Errorf("usage: <host> dhcp_discover (no extra arguments)")
+		}
+	}
+	return nil
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+func filterNodes(nodes []core.Node, t core.NodeType) []core.Node {
+	var out []core.Node
+	for _, n := range nodes {
+		if n.GetType() == t {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func printHelp() {
+	fmt.Println(`
+Magi System — Available Commands
+═════════════════════════════════════════════════════════════════
+
+  Network Testing (on hosts):
+    <host> ping <ip>                 Send ICMP Echo Request
+    <host> traceroute <ip>           Trace route hop-by-hop
+    <host> tcp_connect <ip> <port>   Perform TCP 3-Way Handshake
+    <host> http_get <url>            Fetch a web page (L7)
+    <host> http_server start [file]  Start a simple HTTP server
+    <host> http_server stop          Stop the HTTP server
+    <host> dhcp_discover             Request IP allocation from DHCP server
+
+  Inspection:
+    <router> route                   Show router's routing table
+    <switch> mac                     Show switch's MAC address table
+    <host|router> arp                Show ARP cache
+
+  Topology Management:
+    create <host|router|switch> <name>   Create a new node
+    link <device1> <device2>             Connect two devices (e.g. H1 SW1:1)
+    unlink <device1> <device2>           Disconnect two devices
+    topology                             Print current topology summary
+    save [filename]                      Save topology to JSON (default: topology.json)
+    load [filename]                      Load topology from JSON (default: topology.json)
+
+  Other:
+    help    Show this help message
+    exit    Quit the simulator
+    quit    Quit the simulator
+`)
+}
