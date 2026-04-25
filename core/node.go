@@ -2,27 +2,6 @@ package core
 
 import "strings"
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Forward declaration — Interface placeholder
-// ──────────────────────────────────────────────────────────────────────────────
-//
-// TODO(@Jordan): DELETE this block once you implement the real Interface struct
-// in your interface.go file. This exists solely so that NodeBase.Interfaces and
-// IncomingFrame.Interface compile before Jordan's M0 delivery.
-//
-// When removing, also update any imports if the Interface type moves to a
-// different package.
-
-// Interface is a minimal forward-declaration placeholder for a physical
-// network interface (NIC). Jordan will replace this with the real implementation
-// that includes Link references, MAC auto-generation, and InputChan wiring.
-type Interface struct {
-	PortNumber int
-	MACAddress string
-	IPAddress  string // only meaningful on hosts & router interfaces
-	SubnetMask string
-	InputChan  chan []byte // Link delivers raw bytes here; Node.Run() drains it
-}
 
 // ──────────────────────────────────────────────────────────────────────────────
 // IncomingFrame — a frame arriving on a specific interface
@@ -76,6 +55,9 @@ type Node interface {
 	// the output. This call must NOT block the CLI goroutine long-term;
 	// implementations should use an internal channel with a timeout.
 	SendCommand(cmd string) string
+
+	// GetInputChan exposes the channel used to receive incoming frames.
+	GetInputChan() chan IncomingFrame
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -121,6 +103,7 @@ func (n *NodeBase) AddInterface(port int, iface *Interface) {
 func (n *NodeBase) GetName() string            { return n.Name }
 func (n *NodeBase) GetType() NodeType          { return n.Type }
 func (n *NodeBase) GetMeta() map[string]string { return n.Meta }
+func (n *NodeBase) GetInputChan() chan IncomingFrame { return n.InputChan }
 
 // Run is the default select loop. Concrete node types should override this
 // with their own Run() that includes layer-specific frame processing.
