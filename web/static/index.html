@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MAGI System - Network Simulator Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Courier New', monospace;
+            background: #0a0a0f;
+            color: #00ff88;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        
+        header {
+            background: linear-gradient(90deg, #1a1a2e 0%, #16213e 100%);
+            padding: 20px;
+            border-bottom: 2px solid #00ff88;
+            text-align: center;
+        }
+        
+        h1 {
+            font-size: 2em;
+            text-shadow: 0 0 10px #00ff88;
+            margin-bottom: 10px;
+        }
+        
+        .status {
+            color: #ff4444;
+            font-weight: bold;
+            animation: blink 1s infinite;
+        }
+        
+        @keyframes blink {
+            0%, 50% { opacity: 1; }
+            51%, 100% { opacity: 0.3; }
+        }
+        
+        main {
+            flex: 1;
+            padding: 40px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .placeholder-box {
+            border: 2px dashed #00ff88;
+            border-radius: 10px;
+            padding: 60px;
+            text-align: center;
+            max-width: 600px;
+            background: rgba(0, 255, 136, 0.05);
+        }
+        
+        .placeholder-box h2 {
+            margin-bottom: 20px;
+            color: #00ccff;
+        }
+        
+        .placeholder-box p {
+            margin-bottom: 15px;
+            line-height: 1.6;
+            color: #cccccc;
+        }
+        
+        .milestone-info {
+            margin-top: 30px;
+            padding: 20px;
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 5px;
+            text-align: left;
+        }
+        
+        .milestone-info h3 {
+            color: #ffaa00;
+            margin-bottom: 10px;
+        }
+        
+        .milestone-info ul {
+            list-style: none;
+            padding-left: 0;
+        }
+        
+        .milestone-info li {
+            padding: 5px 0;
+            color: #aaa;
+        }
+        
+        .milestone-info li::before {
+            content: "[ ] ";
+            color: #555;
+        }
+        
+        .milestone-info li.completed::before {
+            content: "[✓] ";
+            color: #00ff88;
+        }
+        
+        .connection-status {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            padding: 10px 20px;
+            border-radius: 5px;
+            font-weight: bold;
+        }
+        
+        .connection-status.connected {
+            background: #00ff88;
+            color: #000;
+        }
+        
+        .connection-status.disconnected {
+            background: #ff4444;
+            color: #fff;
+        }
+        
+        .ascii-art {
+            font-size: 0.7em;
+            color: #444;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>MAGI SYSTEM</h1>
+        <div class="status">STATUS: DARURAT LEVEL 1 (SITUASI MERAH)</div>
+        <div style="margin-top: 10px; font-size: 0.9em; color: #888;">
+            OSI Layer Network Simulator — IF2230 Jaringan Komputer
+        </div>
+    </header>
+    
+    <main>
+        <div class="placeholder-box">
+            <h2>🚧 MILESTONE 1 PLACEHOLDER 🚧</h2>
+            <p>
+                Web Dashboard ini akan diimplementasikan sepenuhnya pada <strong>Milestone 4</strong>.
+            </p>
+            <p>
+                Saat ini, simulator berjalan dengan interface <strong>CLI interaktif</strong>.
+                Gunakan terminal untuk berinteraksi dengan sistem.
+            </p>
+            
+            <div class="milestone-info">
+                <h3>📋 Progress Milestone</h3>
+                <ul>
+                    <li class="completed">M0: Fondasi Simulasi (Packet, Link, Interface)</li>
+                    <li>M1: Data Link Layer (Ethernet, Switch, ARP)</li>
+                    <li>M2: Network Layer (IP, Routing, ICMP)</li>
+                    <li>M3: Transport Layer (TCP, UDP)</li>
+                    <li>M4: Application Layer + Web Dashboard (ini!)</li>
+                </ul>
+            </div>
+            
+            <div class="milestone-info" style="margin-top: 20px;">
+                <h3>🖥️ CLI Commands Tersedia</h3>
+                <ul>
+                    <li><code>create &lt;host|router|switch&gt; &lt;name&gt;</code></li>
+                    <li><code>link &lt;device1&gt; &lt;device2&gt;</code></li>
+                    <li><code>unlink &lt;device1&gt; &lt;device2&gt;</code></li>
+                    <li><code>topology</code> — Lihat topologi aktif</li>
+                    <li><code>save [filename]</code> — Simpan ke JSON</li>
+                    <li><code>load [filename]</code> — Muat dari JSON</li>
+                </ul>
+            </div>
+            
+            <div class="ascii-art">
+<pre>
+    ／l、         ＿＿＿
+  （ﾟ､ ｡ ７    ／     ＼    MAGI System
+    l  ~ヽ    /  ◉   ◉  \   by adastraperaspera
+    じしf_,)ノ＼   ___   ／
+              ＼＿＿＿／
+</pre>
+            </div>
+        </div>
+    </main>
+    
+    <div id="conn-status" class="connection-status disconnected">
+        WebSocket: Disconnected
+    </div>
+    
+    <script>
+        // Placeholder WebSocket connection check
+        const connStatus = document.getElementById('conn-status');
+        
+        function connectWebSocket() {
+            const ws = new WebSocket('ws://localhost:8080/ws');
+            
+            ws.onopen = function() {
+                connStatus.textContent = 'WebSocket: Connected';
+                connStatus.className = 'connection-status connected';
+                console.log('[MAGI] Connected to simulator');
+            };
+            
+            ws.onclose = function() {
+                connStatus.textContent = 'WebSocket: Disconnected';
+                connStatus.className = 'connection-status disconnected';
+                console.log('[MAGI] Disconnected from simulator');
+                // Retry connection after 3 seconds
+                setTimeout(connectWebSocket, 3000);
+            };
+            
+            ws.onmessage = function(event) {
+                // Placeholder: In M4, this will update the topology visualization
+                console.log('[MAGI] Event received:', event.data);
+            };
+            
+            ws.onerror = function(error) {
+                console.error('[MAGI] WebSocket error:', error);
+            };
+        }
+        
+        // Try to connect on page load
+        connectWebSocket();
+    </script>
+</body>
+</html>
