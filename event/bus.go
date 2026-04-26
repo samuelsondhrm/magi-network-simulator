@@ -1,45 +1,83 @@
 // Package event provides a simple publish-subscribe bus for simulation events.
-// Miguel owns the implementation; this file is the M0 stub that defines the
-// SimEvent format and the Bus interface so other packages can compile.
+// Miguel owns this file. It defines SimEvent format, event type constants,
+// and the Bus infrastructure used by all layers for logging and WebSocket streaming.
 package event
 
 import "sync"
 
-// SimEvent represents a single observable event in the simulation.
-// Every layer publish events so the CLI and WebSocket frontend can display them.
+// ──────────────────────────────────────────────────────────────────────────────
+// Event Type Constants
+// Gunakan konstanta ini di semua layer — jangan hardcode string secara langsung.
+// ──────────────────────────────────────────────────────────────────────────────
+
+const (
+	// Layer 2 — Data Link
+	EventARPRequest = "ARP_REQUEST"
+	EventARPReply   = "ARP_REPLY"
+	EventPacketSent = "PACKET_SENT"
+
+	// Layer 3 — Network
+	EventICMPEcho  = "ICMP_ECHO"
+	EventICMPReply = "ICMP_REPLY"
+
+	// Layer 4 — Transport
+	EventTCPSyn    = "TCP_SYN"
+	EventTCPSynAck = "TCP_SYN_ACK"
+	EventTCPAck    = "TCP_ACK"
+	EventTCPFin    = "TCP_FIN"
+
+	// Layer 7 — Application
+	EventDHCPDiscover = "DHCP_DISCOVER"
+	EventDNSQuery     = "DNS_QUERY"
+	EventHTTPGet      = "HTTP_GET"
+)
+
+// ──────────────────────────────────────────────────────────────────────────────
+// SimEvent — satu kejadian yang dapat diamati di dalam simulasi
+// ──────────────────────────────────────────────────────────────────────────────
+
+// SimEvent merepresentasikan satu event yang terjadi di simulator.
+// Setiap layer mem-publish event ini agar CLI dan WebSocket frontend bisa
+// menampilkannya. Format Summary harus konsisten: "[NamaNode] deskripsi aksi"
+// contoh: "[H1] Memulai ARP Request untuk 192.168.1.1..."
 type SimEvent struct {
-	Type    string // e.g. "ARP_REQUEST", "PACKET_SENT", "TCP_SYN", "ICMP_ECHO"
-	From    string // source node name
-	To      string // destination node name
-	Layer   int    // OSI layer number: 2, 3, 4, or 7
-	Summary string // human-readable log line printed to CLI and sent over WebSocket
+	Type    string // gunakan konstanta di atas, e.g. EventARPRequest
+	From    string // nama node sumber, e.g. "H1"
+	To      string // nama node tujuan, e.g. "SW1" atau "BROADCAST"
+	Layer   int    // OSI layer: 2, 3, 4, atau 7
+	Summary string // teks human-readable untuk log CLI dan WebSocket browser
 }
 
-// Bus is a simple fan-out event bus. Publish sends to all current subscribers.
-// Miguel will extend this with proper buffering and backpressure handling.
+// ──────────────────────────────────────────────────────────────────────────────
+// Bus — fan-out event bus yang concurrent-safe
+// ──────────────────────────────────────────────────────────────────────────────
+
+// Bus mendistribusikan setiap SimEvent yang di-publish ke semua subscriber.
+// Aman digunakan dari banyak goroutine sekaligus.
 type Bus struct {
 	mu          sync.RWMutex
 	subscribers []chan SimEvent
 }
 
-// NewBus creates a new event bus ready for use.
+// NewBus membuat Bus baru yang siap digunakan.
 func NewBus() *Bus {
 	return &Bus{}
 }
 
-// Subscribe returns a channel that receives all future events published to this bus.
-// The caller is responsible for draining the channel to avoid blocking Publish.
+// Subscribe mendaftarkan subscriber baru dan mengembalikan channel untuk dibaca.
+// Caller harus drain channel ini di goroutine terpisah agar tidak memblokir Publish.
+// Buffer 256 dipilih agar publisher jarang ter-drop saat simulator sedang sibuk.
 func (b *Bus) Subscribe() <-chan SimEvent {
-	ch := make(chan SimEvent, 256) // buffered so fast publishers don't stall
+	ch := make(chan SimEvent, 256)
 	b.mu.Lock()
 	b.subscribers = append(b.subscribers, ch)
 	b.mu.Unlock()
 	return ch
 }
 
-// Publish sends an event to all current subscribers.
-// If a subscriber's buffer is full the event is dropped for that subscriber
-// (non-blocking send) to avoid stalling the simulation goroutine.
+// Publish mengirim event ke semua subscriber yang terdaftar.
+// Non-blocking: jika buffer subscriber penuh, event di-drop untuk subscriber
+// tersebut agar goroutine simulator tidak pernah tertahan.
 func (b *Bus) Publish(e SimEvent) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -47,7 +85,7 @@ func (b *Bus) Publish(e SimEvent) {
 		select {
 		case ch <- e:
 		default:
-			// subscriber too slow — drop rather than block simulation
+			// subscriber terlalu lambat — drop daripada block simulator
 		}
 	}
 }
