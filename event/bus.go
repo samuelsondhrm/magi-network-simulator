@@ -17,8 +17,9 @@ const (
 	EventPacketSent = "PACKET_SENT"
 
 	// Layer 3 — Network
-	EventICMPEcho  = "ICMP_ECHO"
-	EventICMPReply = "ICMP_REPLY"
+	EventICMPEcho        = "ICMP_ECHO"
+	EventICMPReply       = "ICMP_REPLY"
+	EventICMPUnreachable = "ICMP_UNREACHABLE"
 
 	// Layer 4 — Transport
 	EventTCPSyn    = "TCP_SYN"
@@ -30,6 +31,10 @@ const (
 	EventDHCPDiscover = "DHCP_DISCOVER"
 	EventDNSQuery     = "DNS_QUERY"
 	EventHTTPGet      = "HTTP_GET"
+	EventDHCPOffer    = "DHCP_OFFER"
+	EventDHCPAck      = "DHCP_ACK"
+	EventDNSReply     = "DNS_REPLY"
+	EventHTTPResponse = "HTTP_RESPONSE"
 )
 
 // ──────────────────────────────────────────────────────────────────────────────
