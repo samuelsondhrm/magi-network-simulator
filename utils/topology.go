@@ -6,6 +6,7 @@ import (
 	"magi/core"
 	"os"
 	"strings"
+	"magi/layer2"
 )
 
 // TopologyFile is the root of the JSON document.
@@ -83,15 +84,7 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		if h.Name == "" {
 			return fmt.Errorf("topology: host entry missing 'name' field")
 		}
-		// Create a NodeBase for now; Samson's HostNode will replace this.
-		// The IP/gateway fields will be attached once HostNode is implemented.
-		node := core.NewNodeBase(h.Name, core.NodeTypeHost)
-		// Store IP & gateway as metadata the CLI can display.
-		// Samson: retrieve these via a proper HostNode accessor.
-		node.Meta = map[string]string{
-			"ip_address":      h.IPAddress,
-			"default_gateway": h.DefaultGateway,
-		}
+		node := layer2.NewHost(h.Name, h.IPAddress, h.DefaultGateway, nil)
 		sim.AddNode(node)
 		fmt.Printf("[Topology] Host '%s' loaded (IP: %s, GW: %s)\n",
 			h.Name, h.IPAddress, h.DefaultGateway)
