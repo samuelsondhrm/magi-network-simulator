@@ -3,7 +3,10 @@
 // Samson will extend Node/NodeBase; this struct glues everything together.
 package core
 
-import "sync"
+import (
+	"magi/event"
+	"sync"
+)
 
 // NodeType classifies a node as Host, Switch, or Router.
 type NodeType string
@@ -23,12 +26,22 @@ type PendingLink struct {
 	DelayMs   int    // propagation delay in milliseconds
 }
 
+// LinkRecord stores a live, wired Link alongside its endpoint labels so it can
+// be looked up and disconnected via the CLI 'unlink' command.
+type LinkRecord struct {
+	EndpointA string // e.g. "H1" or "SW1:1"
+	EndpointB string // e.g. "R1:2"
+	Link      *Link
+}
+
 // Simulator is the central object that owns all nodes in the simulation.
 // It is safe to use from multiple goroutines.
 type Simulator struct {
 	mu           sync.RWMutex
 	nodes        map[string]Node // name -> Node
-	pendingLinks []PendingLink   // links loaded from JSON, pending Jordan's wiring
+	pendingLinks []PendingLink   // links displayed in topology (mirrors real links)
+	realLinks    []LinkRecord    // live, wired Link objects
+	Bus          *event.Bus      // shared event bus (set by main before LoadTopology)
 }
 
 // New creates a fresh Simulator with no nodes.
@@ -36,6 +49,7 @@ func New() *Simulator {
 	return &Simulator{
 		nodes:        make(map[string]Node),
 		pendingLinks: []PendingLink{},
+		realLinks:    []LinkRecord{},
 	}
 }
 
@@ -116,6 +130,44 @@ func (s *Simulator) RemovePendingLink(epA, epB string) bool {
 		if (pl.EndpointA == epA && pl.EndpointB == epB) ||
 			(pl.EndpointA == epB && pl.EndpointB == epA) {
 			s.pendingLinks = append(s.pendingLinks[:i], s.pendingLinks[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// ─── Real Link management ─────────────────────────────────────────────────────
+
+// AddLink registers a live, wired Link.
+func (s *Simulator) AddLink(epA, epB string, l *Link) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.realLinks = append(s.realLinks, LinkRecord{EndpointA: epA, EndpointB: epB, Link: l})
+}
+
+// GetLink returns the live Link between two endpoints (either order), or nil.
+func (s *Simulator) GetLink(epA, epB string) *Link {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, lr := range s.realLinks {
+		if (lr.EndpointA == epA && lr.EndpointB == epB) ||
+			(lr.EndpointA == epB && lr.EndpointB == epA) {
+			return lr.Link
+		}
+	}
+	return nil
+}
+
+// RemoveLink disconnects and removes the live Link between two endpoints.
+// Returns true if a link was found and removed.
+func (s *Simulator) RemoveLink(epA, epB string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, lr := range s.realLinks {
+		if (lr.EndpointA == epA && lr.EndpointB == epB) ||
+			(lr.EndpointA == epB && lr.EndpointB == epA) {
+			lr.Link.Disconnect()
+			s.realLinks = append(s.realLinks[:i], s.realLinks[i+1:]...)
 			return true
 		}
 	}

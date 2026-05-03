@@ -3,7 +3,9 @@ package cli
 import (
 	"fmt"
 	"magi/core"
+	"magi/layer2"
 	"magi/utils"
+	"strconv"
 	"strings"
 )
 
@@ -18,25 +20,24 @@ func handleCreate(parts []string, sim *core.Simulator) {
 	typStr := strings.ToLower(parts[1])
 	name := parts[2]
 
-	var t core.NodeType
-	switch typStr {
-	case string(core.NodeTypeHost):
-		t = core.NodeTypeHost
-	case string(core.NodeTypeSwitch):
-		t = core.NodeTypeSwitch
-	case string(core.NodeTypeRouter):
-		t = core.NodeTypeRouter
-	default:
-		fmt.Printf("[Error] Unknown device type '%s'. Must be host, router, or switch.\n", parts[1])
-		return
-	}
-
 	if _, exists := sim.GetNode(name); exists {
 		fmt.Printf("[Error] Node '%s' already exists.\n", name)
 		return
 	}
 
-	node := core.NewNodeBase(name, t)
+	var node core.Node
+	switch typStr {
+	case string(core.NodeTypeHost):
+		node = layer2.NewHost(name, "0.0.0.0/24", "", sim.Bus)
+	case string(core.NodeTypeSwitch):
+		node = layer2.NewSwitch(name, sim.Bus)
+	case string(core.NodeTypeRouter):
+		node = core.NewNodeBase(name, core.NodeTypeRouter)
+	default:
+		fmt.Printf("[Error] Unknown device type '%s'. Must be host, router, or switch.\n", parts[1])
+		return
+	}
+
 	sim.AddNode(node)
 	// Launch the node's concurrent goroutine immediately.
 	go node.Run()
@@ -51,21 +52,68 @@ func handleLink(parts []string, sim *core.Simulator) {
 		return
 	}
 	epA, epB := parts[1], parts[2]
-	nodeA := strings.Split(epA, ":")[0]
-	nodeB := strings.Split(epB, ":")[0]
+	nodeNameA, portA := parseEndpointCLI(epA)
+	nodeNameB, portB := parseEndpointCLI(epB)
 
-	if _, ok := sim.GetNode(nodeA); !ok {
-		fmt.Printf("[Error] Node '%s' not found.\n", nodeA)
+	nodeA, okA := sim.GetNode(nodeNameA)
+	if !okA {
+		fmt.Printf("[Error] Node '%s' not found.\n", nodeNameA)
 		return
 	}
-	if _, ok := sim.GetNode(nodeB); !ok {
-		fmt.Printf("[Error] Node '%s' not found.\n", nodeB)
+	nodeB, okB := sim.GetNode(nodeNameB)
+	if !okB {
+		fmt.Printf("[Error] Node '%s' not found.\n", nodeNameB)
 		return
 	}
 
-	// Record as a pending link; Jordan's M1 Link code will materialise it.
+	// Check for existing link
+	if sim.GetLink(epA, epB) != nil {
+		fmt.Printf("[Error] A link already exists between '%s' and '%s'.\n", epA, epB)
+		return
+	}
+
+	// Create interfaces if they don't exist, then wire them
+	ifaceA := getOrCreateIfaceCLI(nodeA, portA)
+	ifaceB := getOrCreateIfaceCLI(nodeB, portB)
+	link := core.NewLink(ifaceA, ifaceB, 0)
+	sim.AddLink(epA, epB, link)
 	sim.AddPendingLink(core.PendingLink{EndpointA: epA, EndpointB: epB, DelayMs: 0})
 	fmt.Printf("[OK] Linked %s <-> %s\n", epA, epB)
+}
+
+// parseEndpointCLI splits "NodeName:Port" → (nodeName, port). Default port = 1.
+func parseEndpointCLI(ep string) (string, int) {
+	parts := strings.SplitN(ep, ":", 2)
+	if len(parts) == 1 {
+		return parts[0], 1
+	}
+	port, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return parts[0], 1
+	}
+	return parts[0], port
+}
+
+// getOrCreateIfaceCLI gets or creates an Interface on port for the given node.
+func getOrCreateIfaceCLI(node core.Node, port int) *core.Interface {
+	type baseGetter interface {
+		Base() *core.NodeBase
+	}
+	var base *core.NodeBase
+	if nb, ok := node.(*core.NodeBase); ok {
+		base = nb
+	} else if bg, ok := node.(baseGetter); ok {
+		base = bg.Base()
+	}
+	if base == nil {
+		return core.NewInterface(node, port)
+	}
+	if iface, exists := base.Interfaces[port]; exists {
+		return iface
+	}
+	iface := core.NewInterface(node, port)
+	base.AddInterface(port, iface)
+	return iface
 }
 
 // handleUnlink: unlink <device1> <device2>
@@ -76,8 +124,12 @@ func handleUnlink(parts []string, sim *core.Simulator) {
 	}
 	epA, epB := parts[1], parts[2]
 
-	removed := sim.RemovePendingLink(epA, epB)
-	if removed {
+	// Disconnect the real Link (if wired)
+	realRemoved := sim.RemoveLink(epA, epB)
+	// Remove from the display list
+	pendingRemoved := sim.RemovePendingLink(epA, epB)
+
+	if realRemoved || pendingRemoved {
 		fmt.Printf("[OK] Unlinked %s <-> %s\n", epA, epB)
 	} else {
 		fmt.Printf("[Error] No link found between '%s' and '%s'.\n", epA, epB)

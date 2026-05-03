@@ -38,6 +38,12 @@ func NewHost(name, ipCIDR, gateway string, bus *event.Bus) *Host {
 	}
 }
 
+// Base returns the underlying NodeBase, allowing topology utilities to access
+// the interface registry and metadata directly.
+func (h *Host) Base() *core.NodeBase {
+	return h.Node.(*core.NodeBase)
+}
+
 // Run bridges the underlying channels to the Host's logic.
 func (h *Host) Run() {
 	base, ok := h.Node.(*core.NodeBase)
@@ -60,15 +66,21 @@ func (h *Host) Run() {
 
 // HandleCommand intercepts CLI commands routed to this host.
 func (h *Host) HandleCommand(cmd core.Command) {
-	if cmd.Action == "ping" && len(cmd.Args) == 1 {
-		targetIP := cmd.Args[0]
-		h.SendIP(targetIP, []byte("DUMMY_ICMP_ECHO_REQUEST"))
-		cmd.Result <- fmt.Sprintf("[%s] Ping dipicu ke %s (Cek log terminal untuk proses ARP)", h.GetName(), targetIP)
-		return
+	switch cmd.Action {
+	case "ping":
+		if len(cmd.Args) == 1 {
+			targetIP := cmd.Args[0]
+			h.SendIP(targetIP, []byte("DUMMY_ICMP_ECHO_REQUEST"))
+			cmd.Result <- fmt.Sprintf("[%s] Ping dipicu ke %s (Cek log terminal untuk proses ARP)", h.GetName(), targetIP)
+		} else {
+			cmd.Result <- fmt.Sprintf("[Error] usage: <host> ping <ip>")
+		}
+	case "arp":
+		cmd.Result <- h.arpCacheString()
+	default:
+		base, _ := h.Node.(*core.NodeBase)
+		base.HandleCommand(cmd)
 	}
-	
-	base, _ := h.Node.(*core.NodeBase)
-	base.HandleCommand(cmd)
 }
 
 // HandleReceive processes incoming frames.
@@ -93,9 +105,9 @@ func (h *Host) HandleReceive(iface *core.Interface, data []byte) {
 			}
 		}
 	case EtherTypeIPv4: // 0x0800
+		summary := fmt.Sprintf("[%s] Menerima IP Packet dari MAC %s", h.GetName(), ethFrame.SrcMAC)
+		fmt.Println(summary)
 		if h.bus != nil {
-			summary := fmt.Sprintf("[%s] Menerima IP Packet dari MAC %s", h.GetName(), ethFrame.SrcMAC)
-			fmt.Println(summary) 
 			h.bus.Publish(event.SimEvent{
 				Type:    "PACKET_RECEIVED",
 				From:    h.GetName(),
@@ -143,9 +155,9 @@ func (h *Host) SendIP(destIP string, l3Bytes []byte) {
 func (h *Host) handleARPReply(arp *ARPMessage) {
 	h.ARPCache[arp.SenderIP] = arp.SenderMAC
 
+	summary := fmt.Sprintf("[%s] ARP Reply diterima. MAC untuk %s adalah %s", h.GetName(), arp.SenderIP, arp.SenderMAC)
+	fmt.Println(summary)
 	if h.bus != nil {
-		summary := fmt.Sprintf("[%s] ARP Reply diterima. MAC untuk %s adalah %s", h.GetName(), arp.SenderIP, arp.SenderMAC)
-		fmt.Println(summary) 
 		h.bus.Publish(event.SimEvent{
 			Type:    event.EventARPReply,
 			From:    h.GetName(),
@@ -155,11 +167,14 @@ func (h *Host) handleARPReply(arp *ARPMessage) {
 		})
 	}
 
-	// Flush pending queue
+	// Flush pending queue — packets that were waiting for this ARP resolution
 	packets, exists := h.pendingQueue[arp.SenderIP]
 	if !exists {
 		return
 	}
+	flushSummary := fmt.Sprintf("[%s] Mengirim %d paket tertunda ke %s (MAC: %s)",
+		h.GetName(), len(packets), arp.SenderIP, arp.SenderMAC)
+	fmt.Println(flushSummary)
 	for _, payload := range packets {
 		h.sendEthernet(arp.SenderMAC, EtherTypeIPv4, payload)
 	}
@@ -169,6 +184,18 @@ func (h *Host) handleARPReply(arp *ARPMessage) {
 func (h *Host) handleARPRequest(iface *core.Interface, arp *ARPMessage) {
 	h.ARPCache[arp.SenderIP] = arp.SenderMAC // Cache opportunistically
 	if arp.TargetIP == h.IPAddress {
+		summary := fmt.Sprintf("[%s] Menerima ARP Request dari %s, membalas dengan ARP Reply (MAC: %s)",
+			h.GetName(), arp.SenderIP, iface.MACAddress)
+		fmt.Println(summary)
+		if h.bus != nil {
+			h.bus.Publish(event.SimEvent{
+				Type:    event.EventARPReply,
+				From:    h.GetName(),
+				To:      arp.SenderIP,
+				Layer:   2,
+				Summary: summary,
+			})
+		}
 		reply := &ARPMessage{
 			Opcode:    2,
 			SenderMAC: iface.MACAddress,
@@ -239,4 +266,19 @@ func getSubnetPrefix(ip, mask string) string {
 	if len(parts) < 3 { return ip }
 	if mask == "/24" { return parts[0] + "." + parts[1] + "." + parts[2] }
 	return parts[0]
+}
+
+// arpCacheString formats the host's ARP cache for CLI display.
+func (h *Host) arpCacheString() string {
+	if len(h.ARPCache) == 0 {
+		return fmt.Sprintf("[%s] ARP Cache kosong", h.GetName())
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[%s] ARP Cache:\n", h.GetName()))
+	sb.WriteString("  IP Address        MAC Address\n")
+	sb.WriteString("  ---------------   -----------------\n")
+	for ip, mac := range h.ARPCache {
+		sb.WriteString(fmt.Sprintf("  %-17s  %s\n", ip, mac))
+	}
+	return sb.String()
 }

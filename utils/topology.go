@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"magi/core"
-	"os"
-	"strings"
 	"magi/layer2"
+	"os"
+	"strconv"
+	"strings"
 )
 
 // TopologyFile is the root of the JSON document.
@@ -65,6 +66,47 @@ type LinkConfig struct {
 	Delay     int       `json:"delay"` // propagation delay in milliseconds
 }
 
+// parseEndpoint splits "NodeName:Port" into (nodeName, portNumber).
+// If no port is specified, port 1 is assumed (hosts always use port 1).
+func parseEndpoint(ep string) (string, int) {
+	parts := strings.SplitN(ep, ":", 2)
+	if len(parts) == 1 {
+		return parts[0], 1
+	}
+	port, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return parts[0], 1
+	}
+	return parts[0], port
+}
+
+// getOrCreateInterface returns the Interface registered on the given port of
+// node's underlying NodeBase, creating one if it does not exist yet.
+func getOrCreateInterface(node core.Node, port int) *core.Interface {
+	base, ok := node.(*core.NodeBase)
+	if !ok {
+		// Concrete types (Host, Switch) embed *core.NodeBase — access via GetInputChan hack
+		// We need to cast through the concrete type's embedded field.
+		// Use a helper interface to retrieve the base.
+		type baseGetter interface {
+			Base() *core.NodeBase
+		}
+		if bg, ok2 := node.(baseGetter); ok2 {
+			base = bg.Base()
+		}
+	}
+	if base == nil {
+		// Last resort: create a standalone interface (shouldn't happen)
+		return core.NewInterface(node, port)
+	}
+	if iface, exists := base.Interfaces[port]; exists {
+		return iface
+	}
+	iface := core.NewInterface(node, port)
+	base.AddInterface(port, iface)
+	return iface
+}
+
 // LoadTopology reads a JSON topology file and populates the simulator with nodes
 // and links. MAC addresses are NOT read from the file — they are auto-generated
 // by each node's constructor (per spec: "tidak ada properti mac_address di JSON").
@@ -79,13 +121,17 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		return fmt.Errorf("topology: invalid JSON in '%s': %w", filename, err)
 	}
 
+	bus := sim.Bus // may be nil if called before bus is attached
+
 	// Hosts
 	for _, h := range tf.Hosts {
 		if h.Name == "" {
 			return fmt.Errorf("topology: host entry missing 'name' field")
 		}
-		node := layer2.NewHost(h.Name, h.IPAddress, h.DefaultGateway, nil)
+		node := layer2.NewHost(h.Name, h.IPAddress, h.DefaultGateway, bus)
 		sim.AddNode(node)
+		// Hosts always use port 1 — create the interface eagerly so links can wire it.
+		getOrCreateInterface(node, 1)
 		fmt.Printf("[Topology] Host '%s' loaded (IP: %s, GW: %s)\n",
 			h.Name, h.IPAddress, h.DefaultGateway)
 	}
@@ -95,15 +141,21 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		if sw.Name == "" {
 			return fmt.Errorf("topology: switch entry missing 'name' field")
 		}
-		node := core.NewNodeBase(sw.Name, core.NodeTypeSwitch)
-		node.Meta = map[string]string{
-			"num_ports": fmt.Sprintf("%d", sw.NumPorts),
+		swNode := layer2.NewSwitch(sw.Name, bus)
+		swNode.Base().Meta["num_ports"] = fmt.Sprintf("%d", sw.NumPorts)
+		// Apply VLAN config to each port
+		for _, v := range sw.VLANs {
+			vlanID := 1
+			if v.VLANID != nil {
+				vlanID = *v.VLANID
+			}
+			swNode.ConfigurePort(v.Port, v.Mode, vlanID)
 		}
-		sim.AddNode(node)
+		sim.AddNode(swNode)
 		fmt.Printf("[Topology] Switch '%s' loaded (%d ports)\n", sw.Name, sw.NumPorts)
 	}
 
-	// Routers
+	// Routers (concrete router type is Mikhael/Miguel's M2; use NodeBase for now)
 	for _, r := range tf.Routers {
 		if r.Name == "" {
 			return fmt.Errorf("topology: router entry missing 'name' field")
@@ -114,24 +166,28 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 			r.Name, len(r.Interfaces), len(r.RoutingTable))
 	}
 
-	// Links
-	// Links are stored as metadata on the simulator for now.
-	// TODO: continue in M1, link/interface implementation @jordan
+	// Links — materialise into real core.Interface + core.Link objects
 	for _, lk := range tf.Links {
-		a, b := lk.Endpoints[0], lk.Endpoints[1]
-		nodeNameA := strings.Split(a, ":")[0]
-		nodeNameB := strings.Split(b, ":")[0]
+		epA, epB := lk.Endpoints[0], lk.Endpoints[1]
+		nodeNameA, portA := parseEndpoint(epA)
+		nodeNameB, portB := parseEndpoint(epB)
 
-		_, okA := sim.GetNode(nodeNameA)
-		_, okB := sim.GetNode(nodeNameB)
+		nodeA, okA := sim.GetNode(nodeNameA)
+		nodeB, okB := sim.GetNode(nodeNameB)
 		if !okA {
-			return fmt.Errorf("topology: link endpoint '%s' references unknown node '%s'", a, nodeNameA)
+			return fmt.Errorf("topology: link endpoint '%s' references unknown node '%s'", epA, nodeNameA)
 		}
 		if !okB {
-			return fmt.Errorf("topology: link endpoint '%s' references unknown node '%s'", b, nodeNameB)
+			return fmt.Errorf("topology: link endpoint '%s' references unknown node '%s'", epB, nodeNameB)
 		}
-		sim.AddPendingLink(core.PendingLink{EndpointA: a, EndpointB: b, DelayMs: lk.Delay})
-		fmt.Printf("[Topology] Link %s <-> %s (delay=%dms)\n", a, b, lk.Delay)
+
+		ifaceA := getOrCreateInterface(nodeA, portA)
+		ifaceB := getOrCreateInterface(nodeB, portB)
+		link := core.NewLink(ifaceA, ifaceB, lk.Delay)
+
+		sim.AddLink(epA, epB, link)
+		sim.AddPendingLink(core.PendingLink{EndpointA: epA, EndpointB: epB, DelayMs: lk.Delay})
+		fmt.Printf("[Topology] Link %s <-> %s (delay=%dms)\n", epA, epB, lk.Delay)
 	}
 
 	fmt.Printf("[Topology] Loaded '%s': %d hosts, %d switches, %d routers, %d links\n",
@@ -197,3 +253,4 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 	fmt.Printf("[Topology] Saved to '%s'\n", filename)
 	return nil
 }
+

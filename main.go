@@ -28,6 +28,9 @@ func main() {
 
 	bus := event.NewBus()
 
+	// Attach bus to simulator so topology loader can pass it to node constructors
+	sim.Bus = bus
+
 	// Auto-load topology.json if present
 	if _, err := os.Stat(defaultTopologyFile); err == nil {
 		fmt.Printf("[Magi] Found %s — loading topology...\n", defaultTopologyFile)
@@ -49,6 +52,7 @@ func main() {
 
 	// CLI is blocking, must stay in main Goroutine
 	cli.Start(sim)
+
 }
 
 func printBanner() {

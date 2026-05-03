@@ -45,6 +45,13 @@ func (sw *Switch) ConfigurePort(port int, mode string, vlanID int) {
 	sw.VLANConfig[port] = &VLANConfig{Mode: mode, VLANID: vlanID}
 }
 
+// Base returns the underlying NodeBase, allowing topology utilities to access
+// the interface registry and metadata directly.
+func (sw *Switch) Base() *core.NodeBase {
+	return sw.Node.(*core.NodeBase)
+}
+
+
 func (sw *Switch) Run() {
 	base := sw.Node.(*core.NodeBase)
 	for {
