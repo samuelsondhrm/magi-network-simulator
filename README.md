@@ -31,14 +31,16 @@ Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komu
 
 Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelompok kalian selesaikan:
 
-- [ ] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (_Interface_, _Link_), struktur dasar _Packet_ yang mendukung konversi ke _byte_ mentah, dan memuat topologi JSON.
-- [ ] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
+- [x] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (_Interface_, _Link_), struktur dasar _Packet_ yang mendukung konversi ke _byte_ mentah, dan memuat topologi JSON.
+- [x] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
 - [ ] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
 - [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
 - [ ] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
 - [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
 
-## Pembagian Tugas (Milestone 0)
+## Pembagian Tugas
+
+### Milestone 0
 
 | Anggota                                        | Tugas                                                                                     |
 | :--------------------------------------------- | :---------------------------------------------------------------------------------------- |
@@ -47,3 +49,13 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 | **Nicholas Wise Saragih Sumbayak (13524037)**  | `main.go` + `cli.go`, `Makefile` + `topology.go`, Entry point + CLI loop + JSON save/load |
 | **Muhammad Jordan Ferimeison (13524047) **     | `interface.go`, `link.go`, Channel-based Interface + Link (goroutine delay)               |
 | **Miguel Rangga Deardo Sinaga (13524069)**     | `event/bus.go`, Pub/sub event bus (SimEvent chan)                                         |
+
+### Milestone 1
+
+| Anggota                                        | Tugas                                                                                                     |
+| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer2/ethernet.go`, Ethernet Frame serialization/deserialization (802.1Q VLAN tagging)                  |
+| **Mikhael Benrael Tampubolon (13524009)**      | `layer2/host.go`, Host node dengan ARP cache, pending queue, dan pengiriman Ethernet frame                |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | L2 CLI commands (`mac`, `arp`), real Link wiring di topology loader & CLI, integration testing end-to-end |
+| **Muhammad Jordan Ferimeison (13524047)**      | `layer2/arp.go`, ARP message serialization/deserialization + ARPCache struct                              |
+| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer2/switch.go`, Switch node dengan MAC Table (VLAN-aware), flooding, dan unicast forwarding           |
