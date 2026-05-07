@@ -112,7 +112,7 @@ func (sw *Switch) HandleReceive(iface *core.Interface, data []byte) {
 }
 
 // resolveVLAN returns the effective VLAN for a frame arriving on inPort.
-// Returns 0 if the port has no config (drop the frame).
+// No config → VLAN 1 (native). Access → configured VLAN. Trunk → tag in frame (or VLAN 1).
 func (sw *Switch) resolveVLAN(inPort int, frame *EthernetFrame) int {
 	sw.mu.RLock()
 	cfg, ok := sw.VLANConfig[inPort]
