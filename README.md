@@ -33,7 +33,7 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 
 - [x] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (_Interface_, _Link_), struktur dasar _Packet_ yang mendukung konversi ke _byte_ mentah, dan memuat topologi JSON.
 - [x] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
-- [ ] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
+- [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
 - [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
 - [ ] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
 - [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
