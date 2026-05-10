@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"magi/core"
 	"magi/layer2"
+	"magi/layer3"
 	"magi/utils"
 	"strconv"
 	"strings"
@@ -28,11 +29,11 @@ func handleCreate(parts []string, sim *core.Simulator) {
 	var node core.Node
 	switch typStr {
 	case string(core.NodeTypeHost):
-		node = layer2.NewHost(name, "0.0.0.0/24", "", sim.Bus)
+		node = layer3.NewHost(name, "0.0.0.0/24", "", sim.Bus)
 	case string(core.NodeTypeSwitch):
 		node = layer2.NewSwitch(name, sim.Bus)
 	case string(core.NodeTypeRouter):
-		node = core.NewNodeBase(name, core.NodeTypeRouter)
+		node = layer3.NewRouter(name, sim.Bus)
 	default:
 		fmt.Printf("[Error] Unknown device type '%s'. Must be host, router, or switch.\n", parts[1])
 		return

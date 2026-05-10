@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"magi/core"
 	"magi/layer2"
+	"magi/layer3"
 	"os"
 	"strconv"
 	"strings"
@@ -128,7 +129,7 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		if h.Name == "" {
 			return fmt.Errorf("topology: host entry missing 'name' field")
 		}
-		node := layer2.NewHost(h.Name, h.IPAddress, h.DefaultGateway, bus)
+		node := layer3.NewHost(h.Name, h.IPAddress, h.DefaultGateway, bus)
 		sim.AddNode(node)
 		// Hosts always use port 1 — create the interface eagerly so links can wire it.
 		getOrCreateInterface(node, 1)
@@ -155,15 +156,37 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		fmt.Printf("[Topology] Switch '%s' loaded (%d ports)\n", sw.Name, sw.NumPorts)
 	}
 
-	// Routers (concrete router type is Mikhael/Miguel's M2; use NodeBase for now)
+	// Routers — create real layer3.Router with routing table and interface IPs
 	for _, r := range tf.Routers {
 		if r.Name == "" {
 			return fmt.Errorf("topology: router entry missing 'name' field")
 		}
-		node := core.NewNodeBase(r.Name, core.NodeTypeRouter)
-		sim.AddNode(node)
+		router := layer3.NewRouter(r.Name, bus)
+
+		// Set IP addresses on each router interface
+		for _, ri := range r.Interfaces {
+			iface := getOrCreateInterface(router, ri.Port)
+			ip, _ := splitCIDRUtil(ri.IPAddress)
+			iface.IPAddress = ip
+		}
+
+		// Populate routing table from JSON
+		for _, rt := range r.RoutingTable {
+			pfxLen := parsePrefixLen(rt.Destination)
+			router.AddRoute(rt.Destination, pfxLen, rt.NextHop, rt.Interface)
+		}
+
+		// Add directly-connected routes for each interface
+		for _, ri := range r.Interfaces {
+			netAddr, pfxLen := networkFromCIDR(ri.IPAddress)
+			if netAddr != "" {
+				router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", ri.Port)
+			}
+		}
+
+		sim.AddNode(router)
 		fmt.Printf("[Topology] Router '%s' loaded (%d interfaces, %d routes)\n",
-			r.Name, len(r.Interfaces), len(r.RoutingTable))
+			r.Name, len(r.Interfaces), len(r.RoutingTable)+len(r.Interfaces))
 	}
 
 	// Links — materialise into real core.Interface + core.Link objects
@@ -252,5 +275,74 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 
 	fmt.Printf("[Topology] Saved to '%s'\n", filename)
 	return nil
+}
+
+// ─── Helper functions for router setup ────────────────────────────────────────
+
+// splitCIDRUtil splits "192.168.1.1/24" → ("192.168.1.1", "/24").
+func splitCIDRUtil(cidr string) (string, string) {
+	parts := strings.SplitN(cidr, "/", 2)
+	if len(parts) == 1 {
+		return parts[0], ""
+	}
+	return parts[0], "/" + parts[1]
+}
+
+// parsePrefixLen extracts the prefix length from a CIDR string.
+// e.g. "192.168.1.0/24" → 24, "0.0.0.0/0" → 0
+func parsePrefixLen(cidr string) int {
+	parts := strings.SplitN(cidr, "/", 2)
+	if len(parts) != 2 {
+		return 0
+	}
+	pfxLen, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0
+	}
+	return pfxLen
+}
+
+// networkFromCIDR computes the network address from a CIDR interface address.
+// e.g. "192.168.1.1/24" → ("192.168.1.0", 24)
+func networkFromCIDR(cidr string) (string, int) {
+	parts := strings.SplitN(cidr, "/", 2)
+	if len(parts) != 2 {
+		return "", 0
+	}
+	pfxLen, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return "", 0
+	}
+
+	// Parse IP octets
+	ipParts := strings.Split(parts[0], ".")
+	if len(ipParts) != 4 {
+		return "", 0
+	}
+
+	var ipBytes [4]byte
+	for i, p := range ipParts {
+		val, err := strconv.Atoi(p)
+		if err != nil || val < 0 || val > 255 {
+			return "", 0
+		}
+		ipBytes[i] = byte(val)
+	}
+
+	// Apply mask
+	mask := uint32(0)
+	if pfxLen > 0 {
+		mask = ^uint32(0) << (32 - pfxLen)
+	}
+	ipUint32 := uint32(ipBytes[0])<<24 | uint32(ipBytes[1])<<16 | uint32(ipBytes[2])<<8 | uint32(ipBytes[3])
+	netUint32 := ipUint32 & mask
+
+	netAddr := fmt.Sprintf("%d.%d.%d.%d",
+		(netUint32>>24)&0xFF,
+		(netUint32>>16)&0xFF,
+		(netUint32>>8)&0xFF,
+		netUint32&0xFF,
+	)
+	return netAddr, pfxLen
 }
 

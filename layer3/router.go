@@ -41,6 +41,23 @@ func (r *Router) AddRoute(destNetwork string, prefixLen int, nextHop string, out
 	})
 }
 
+// Base returns the underlying NodeBase for topology and CLI integration.
+func (r *Router) Base() *core.NodeBase {
+	return r.Node.(*core.NodeBase)
+}
+
+// isLocalIP checks if the given IP belongs to one of the router's own interfaces.
+// Returns the matching interface if found.
+func (r *Router) isLocalIP(ip string) (*core.Interface, bool) {
+	base := r.Node.(*core.NodeBase)
+	for _, iface := range base.Interfaces {
+		if iface.IPAddress == ip {
+			return iface, true
+		}
+	}
+	return nil, false
+}
+
 func (r *Router) Run() {
 	base := r.Node.(*core.NodeBase)
 	for {
@@ -104,15 +121,27 @@ func (r *Router) HandleReceive(iface *core.Interface, data []byte) {
 
 // ForwardPacket memproses IP Packet sesuai kaidah OSI Layer 3
 func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
-	// Step 1: Validasi checksum
-	origChecksum := pkt.Checksum
-	pkt.Checksum = 0 // Nolkan sementara untuk dikalkulasi
-	calculatedChecksum := CalculateIPv4Checksum(pkt.ToBytes()[:20])
-	if origChecksum != calculatedChecksum {
-		fmt.Printf("[%s] Packet dropped: invalid checksum\n", r.GetName())
+	// Step 0: Check if packet is destined for one of our own IPs
+	if localIface, isLocal := r.isLocalIP(pkt.DestIP); isLocal {
+		r.handleLocalPacket(localIface, pkt)
 		return
 	}
-	pkt.Checksum = origChecksum
+
+	// Step 1: Validasi checksum
+	// Serialize header with checksum field intact, then verify
+	headerBytes := pkt.ToBytes()[:20]
+	// The standard check: sum all 16-bit words including checksum → result should be 0xFFFF
+	// Alternative: zero checksum in copy, recalculate, compare
+	origChecksum := pkt.Checksum
+	headerCopy := make([]byte, 20)
+	copy(headerCopy, headerBytes)
+	headerCopy[10] = 0
+	headerCopy[11] = 0
+	calculatedChecksum := CalculateIPv4Checksum(headerCopy)
+	if origChecksum != calculatedChecksum {
+		fmt.Printf("[%s] Packet dropped: invalid checksum (got 0x%04x, want 0x%04x)\n", r.GetName(), origChecksum, calculatedChecksum)
+		return
+	}
 
 	// Step 2: Kurangi TTL dan periksa
 	if pkt.TTL <= 1 {
@@ -121,9 +150,8 @@ func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
 	}
 	pkt.TTL--
 
-	// Step 3: Recalculate checksum 
+	// Step 3: Recalculate checksum (zero it; ToBytes will auto-calculate)
 	pkt.Checksum = 0
-	pkt.Checksum = CalculateIPv4Checksum(pkt.ToBytes()[:20])
 
 	// Step 4: Longest Prefix Match
 	entry, err := r.findRoute(pkt.DestIP)
@@ -273,6 +301,67 @@ func (r *Router) sendEthernet(iface *core.Interface, dstMAC string, etherType ui
 		})
 	}
 	iface.Send(frame.ToBytes())
+}
+
+// handleLocalPacket processes packets destined for one of the router's own IPs.
+// Currently handles ICMP Echo Request (ping to router) → sends Echo Reply.
+func (r *Router) handleLocalPacket(iface *core.Interface, pkt *IPPacket) {
+	if pkt.Protocol != 1 { // Not ICMP
+		return
+	}
+
+	icmpMsg, err := ICMPMessageFromBytes(pkt.Payload)
+	if err != nil {
+		return
+	}
+
+	if icmpMsg.Type == ICMPTypeEchoRequest {
+		summary := fmt.Sprintf("[%s] Menerima ICMP Echo Request dari %s, membalas Echo Reply", r.GetName(), pkt.SourceIP)
+		fmt.Println(summary)
+		if r.bus != nil {
+			r.bus.Publish(event.SimEvent{
+				Type:    event.EventICMPReply,
+				From:    r.GetName(),
+				To:      pkt.SourceIP,
+				Layer:   3,
+				Summary: summary,
+			})
+		}
+
+		reply := NewEchoReply(icmpMsg.ID, icmpMsg.SeqNum, icmpMsg.Payload)
+		replyPkt := &IPPacket{
+			VersionIHL: 0x45,
+			TTL:        64,
+			Protocol:   1,
+			SourceIP:   pkt.DestIP,
+			DestIP:     pkt.SourceIP,
+			Payload:    reply.ToBytes(),
+		}
+
+		// Route the reply back
+		entry, err := r.findRoute(pkt.SourceIP)
+		if err != nil {
+			return
+		}
+		nextHop := entry.NextHopIP
+		if nextHop == "" || nextHop == "0.0.0.0" {
+			nextHop = pkt.SourceIP
+		}
+
+		base := r.Node.(*core.NodeBase)
+		outIface := base.Interfaces[entry.OutInterface]
+		if outIface == nil {
+			return
+		}
+
+		mac, found := r.arpCache.Lookup(nextHop)
+		if found {
+			r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, replyPkt.ToBytes())
+		} else {
+			r.arpCache.Enqueue(nextHop, replyPkt.ToBytes())
+			r.sendARPRequest(outIface, nextHop)
+		}
+	}
 }
 
 // findRoute performs Longest Prefix Match against the routing table.
