@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"magi/core"
 	"magi/event"
+	"magi/layer2" // Ditambahkan untuk akses L2 Ethernet & ARP Cache
 	"strings"
 )
 
 type RoutingEntry struct {
-	DestNetwork  string // CIDR network address, e.g. "192.168.1.0/24" or "0.0.0.0/0"
+	DestNetwork  string // CIDR network address, e.g. "192.168.1.0/24" atau "0.0.0.0/0"
 	PrefixLen    int
 	NextHopIP    string
 	OutInterface int // port number
@@ -17,6 +18,7 @@ type RoutingEntry struct {
 type Router struct {
 	core.Node
 	RoutingTable []RoutingEntry
+	arpCache     *layer2.ARPCache // Diperlukan untuk Step 5: Resolve next hop MAC
 	bus          *event.Bus
 }
 
@@ -25,6 +27,7 @@ func NewRouter(name string, bus *event.Bus) *Router {
 	return &Router{
 		Node:         base,
 		RoutingTable: []RoutingEntry{},
+		arpCache:     layer2.NewARPCache(), // Inisialisasi thread-safe ARP cache
 		bus:          bus,
 	}
 }
@@ -61,31 +64,218 @@ func (r *Router) HandleCommand(cmd core.Command) {
 	base.HandleCommand(cmd)
 }
 
-// HandleReceive processes an incoming IP packet.
-// TODO (Mikhael): implement ForwardPacket() and call it from here.
+// HandleReceive processes an incoming frame.
+// Mengubah dari penerima IP Packet menjadi penerima Ethernet Frame (sama seperti Host)
 func (r *Router) HandleReceive(iface *core.Interface, data []byte) {
-	pkt, err := IPPacketFromBytes(data)
+	ethFrame, err := layer2.EthernetFrameFromBytes(data)
 	if err != nil {
 		return
 	}
 
-	if r.bus != nil {
-		summary := fmt.Sprintf("[%s] Menerima IP Packet dari %s ke %s (TTL=%d)", r.GetName(), pkt.SourceIP, pkt.DestIP, pkt.TTL)
-		fmt.Println(summary)
-		r.bus.Publish(event.SimEvent{
-			Type:    event.EventPacketSent,
-			From:    r.GetName(),
-			To:      pkt.DestIP,
-			Layer:   3,
-			Summary: summary,
-		})
+	// Filter MAC (terima jika broadcast atau menuju MAC interface ini)
+	if ethFrame.DstMAC != "ff:ff:ff:ff:ff:ff" && ethFrame.DstMAC != iface.MACAddress {
+		return
 	}
 
-	// Mikhael: call ForwardPacket(iface, pkt) here once implemented.
+	switch ethFrame.EtherType {
+	case layer2.EtherTypeARP:
+		r.handleARP(iface, ethFrame.Payload)
+	case layer2.EtherTypeIPv4:
+		pkt, err := IPPacketFromBytes(ethFrame.Payload)
+		if err != nil {
+			return
+		}
+
+		if r.bus != nil {
+			summary := fmt.Sprintf("[%s] Menerima IP Packet dari %s ke %s (TTL=%d)", r.GetName(), pkt.SourceIP, pkt.DestIP, pkt.TTL)
+			fmt.Println(summary)
+			r.bus.Publish(event.SimEvent{
+				Type:    "PACKET_RECEIVED",
+				From:    r.GetName(),
+				To:      pkt.DestIP,
+				Layer:   3,
+				Summary: summary,
+			})
+		}
+
+		r.ForwardPacket(iface, pkt)
+	}
+}
+
+// ForwardPacket memproses IP Packet sesuai kaidah OSI Layer 3
+func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
+	// Step 1: Validasi checksum
+	origChecksum := pkt.Checksum
+	pkt.Checksum = 0 // Nolkan sementara untuk dikalkulasi
+	calculatedChecksum := CalculateIPv4Checksum(pkt.ToBytes()[:20])
+	if origChecksum != calculatedChecksum {
+		fmt.Printf("[%s] Packet dropped: invalid checksum\n", r.GetName())
+		return
+	}
+	pkt.Checksum = origChecksum
+
+	// Step 2: Kurangi TTL dan periksa
+	if pkt.TTL <= 1 {
+		r.sendICMPTimeExceeded(inIface, pkt)
+		return
+	}
+	pkt.TTL--
+
+	// Step 3: Recalculate checksum 
+	pkt.Checksum = 0
+	pkt.Checksum = CalculateIPv4Checksum(pkt.ToBytes()[:20])
+
+	// Step 4: Longest Prefix Match
+	entry, err := r.findRoute(pkt.DestIP)
+	if err != nil {
+		r.sendICMPUnreachable(inIface, pkt)
+		return
+	}
+
+	// Step 5: Resolve next hop MAC via ARP
+	nextHop := entry.NextHopIP
+	if nextHop == "" || nextHop == "0.0.0.0" {
+		nextHop = pkt.DestIP // Jaringan directly connected
+	}
+
+	base := r.Node.(*core.NodeBase)
+	// Diasumsikan base.Interfaces dapat diakses seperti di layer2/host.go
+	outIface := base.Interfaces[entry.OutInterface]
+	if outIface == nil {
+		return
+	}
+
+	mac, found := r.arpCache.Lookup(nextHop)
+	if found {
+		// Step 6 & 7: Enkapsulasi ulang ke EthernetFrame dan kirim
+		r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, pkt.ToBytes())
+	} else {
+		// Simpan paket di pending queue dan kirim ARP Request
+		r.arpCache.Enqueue(nextHop, pkt.ToBytes())
+		r.sendARPRequest(outIface, nextHop)
+	}
+}
+
+// ---- Blok Helper ICMP ----
+
+func (r *Router) sendICMPTimeExceeded(inIface *core.Interface, origPkt *IPPacket) {
+	icmpMsg := NewTimeExceeded(origPkt.ToBytes())
+	r.sendICMPError(inIface, origPkt.SourceIP, icmpMsg)
+}
+
+func (r *Router) sendICMPUnreachable(inIface *core.Interface, origPkt *IPPacket) {
+	icmpMsg := NewUnreachable(origPkt.ToBytes())
+	r.sendICMPError(inIface, origPkt.SourceIP, icmpMsg)
+}
+
+func (r *Router) sendICMPError(outIface *core.Interface, destIP string, icmpMsg *ICMPMessage) {
+	replyPkt := &IPPacket{
+		VersionIHL:      0x45,
+		TOS:             0,
+		TTL:             64,
+		Protocol:        1, // ICMP
+		SourceIP:        outIface.IPAddress,
+		DestIP:          destIP,
+		Payload:         icmpMsg.ToBytes(),
+	}
+	
+	// Routing normal untuk membalas ICMP error
+	entry, err := r.findRoute(destIP)
+	if err != nil {
+		return
+	}
+	nextHop := entry.NextHopIP
+	if nextHop == "" || nextHop == "0.0.0.0" {
+		nextHop = destIP
+	}
+
+	base := r.Node.(*core.NodeBase)
+	routeIface := base.Interfaces[entry.OutInterface]
+	if routeIface == nil {
+		return
+	}
+
+	mac, found := r.arpCache.Lookup(nextHop)
+	if found {
+		r.sendEthernet(routeIface, mac, layer2.EtherTypeIPv4, replyPkt.ToBytes())
+	} else {
+		r.arpCache.Enqueue(nextHop, replyPkt.ToBytes())
+		r.sendARPRequest(routeIface, nextHop)
+	}
+}
+
+// ---- Blok Helper ARP ----
+
+func (r *Router) handleARP(iface *core.Interface, arpPayload []byte) {
+	arpMsg, err := layer2.ARPMessageFromBytes(arpPayload)
+	if err != nil {
+		return
+	}
+
+	if arpMsg.Opcode == layer2.ARPRequest {
+		if arpMsg.TargetIP == iface.IPAddress {
+			r.arpCache.Store(arpMsg.SenderIP, arpMsg.SenderMAC)
+			reply := &layer2.ARPMessage{
+				Opcode:    layer2.ARPReply,
+				SenderMAC: iface.MACAddress,
+				SenderIP:  iface.IPAddress,
+				TargetMAC: arpMsg.SenderMAC,
+				TargetIP:  arpMsg.SenderIP,
+			}
+			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeARP, reply.ToBytes())
+		}
+	} else if arpMsg.Opcode == layer2.ARPReply {
+		r.arpCache.Store(arpMsg.SenderIP, arpMsg.SenderMAC)
+		packets := r.arpCache.Flush(arpMsg.SenderIP)
+		for _, p := range packets {
+			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeIPv4, p)
+		}
+	}
+}
+
+func (r *Router) sendARPRequest(iface *core.Interface, targetIP string) {
+	arpReq := &layer2.ARPMessage{
+		Opcode:    layer2.ARPRequest,
+		SenderMAC: iface.MACAddress,
+		SenderIP:  iface.IPAddress,
+		TargetMAC: "00:00:00:00:00:00",
+		TargetIP:  targetIP,
+	}
+	
+	if r.bus != nil {
+		r.bus.Publish(event.SimEvent{
+			Type:    "ARP_REQUEST", 
+			From:    r.GetName(),
+			To:      "BROADCAST",
+			Layer:   2,
+			Summary: fmt.Sprintf("[%s] Memulai ARP Request untuk %s via port %d", r.GetName(), targetIP, iface.Port),
+		})
+	}
+	r.sendEthernet(iface, "ff:ff:ff:ff:ff:ff", layer2.EtherTypeARP, arpReq.ToBytes())
+}
+
+func (r *Router) sendEthernet(iface *core.Interface, dstMAC string, etherType uint16, payload []byte) {
+	frame := &layer2.EthernetFrame{
+		DstMAC:    dstMAC,
+		SrcMAC:    iface.MACAddress,
+		VLANID:    0,
+		EtherType: etherType,
+		Payload:   payload,
+	}
+	
+	if r.bus != nil {
+		r.bus.Publish(event.SimEvent{
+			Type:    "PACKET_SENT", 
+			From:    r.GetName(),
+			To:      "SYSTEM",
+			Layer:   2,
+			Summary: fmt.Sprintf("[%s] Mengirim Frame via port %d ke %s", r.GetName(), iface.Port, dstMAC),
+		})
+	}
+	iface.Send(frame.ToBytes())
 }
 
 // findRoute performs Longest Prefix Match against the routing table.
-// Returns the entry with the longest matching prefix, or error if no route found.
 func (r *Router) findRoute(destIP string) (*RoutingEntry, error) {
 	destUint32, err := ipToUint32(destIP)
 	if err != nil {
@@ -131,7 +321,6 @@ func ipToUint32(ip string) (uint32, error) {
 }
 
 // prefixLenToMask converts a prefix length (0–32) to a uint32 subnet mask.
-// e.g. 24 → 0xFFFFFF00
 func prefixLenToMask(prefixLen int) uint32 {
 	if prefixLen <= 0 {
 		return 0
