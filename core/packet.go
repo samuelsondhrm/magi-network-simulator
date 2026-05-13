@@ -1,5 +1,12 @@
 package core
 
+// Protocol numbers for the IP header Protocol field (RFC 790).
+const (
+	ProtocolICMP uint8 = 1
+	ProtocolTCP  uint8 = 6
+	ProtocolUDP  uint8 = 17
+)
+
 // Packet is the base interface for all protocol data units (PDUs) across
 // every OSI layer in the Magi simulator. Every concrete frame/packet/segment
 // type MUST implement this interface.
