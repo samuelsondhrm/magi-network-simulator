@@ -255,3 +255,8 @@ func parseIPForChecksum(ip string) [4]byte {
 	}
 	return result
 }
+
+// HasFlag returns true if the given flag bit is set in the segment.
+func (s *TCPSegment) HasFlag(flag uint8) bool {
+	return s.Flags&flag != 0
+}
