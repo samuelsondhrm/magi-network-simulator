@@ -75,6 +75,12 @@ type TCPSocket struct {
 
 	// parent is set on child sockets; used to push self into parent.acceptQueue.
 	parent *TCPSocket
+
+	// Receive buffer for out-of-order segment reassembly
+
+	receiveBuffer map[uint32][]byte
+	nextExpected  uint32
+	readyChan     chan []byte
 }
 
 // NewTCPSocket creates a new TCPSocket in CLOSED state.
@@ -85,12 +91,14 @@ func NewTCPSocket(
 	sendIPFn func(destIP string, segBytes []byte),
 ) *TCPSocket {
 	return &TCPSocket{
-		state:        StateClosed,
-		localIP:      localIP,
-		localPort:    localPort,
-		bus:          bus,
-		sendIPFn:     sendIPFn,
-		pendingConns: make(map[string]*TCPSocket),
+		state:         StateClosed,
+		localIP:       localIP,
+		localPort:     localPort,
+		bus:           bus,
+		sendIPFn:      sendIPFn,
+		pendingConns:  make(map[string]*TCPSocket),
+		receiveBuffer: make(map[uint32][]byte),
+		readyChan:     make(chan []byte, 64),
 	}
 }
 
@@ -303,8 +311,8 @@ func (s *TCPSocket) HandleIncoming(srcIP string, seg *TCPSegment) {
 		s.handleFinWait2(seg)
 	case StateLastAck:
 		s.handleLastAck(seg)
-	// StateCloseWait: user must call Close(); ignore incoming until then.
-	// StateTimeWait: timer goroutine handles expiry; ignore all segments.
+		// StateCloseWait: user must call Close(); ignore incoming until then.
+		// StateTimeWait: timer goroutine handles expiry; ignore all segments.
 	}
 
 	s.mu.Unlock()
@@ -420,11 +428,8 @@ func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
 		return
 	}
 
-	// Data segment — acknowledge it.
-	// NOTE: Miguel will replace this section with out-of-order receive buffer logic.
 	if len(seg.Payload) > 0 && seg.HasFlag(TCPFlagPSH) {
-		s.ackNum += uint32(len(seg.Payload))
-		s.sendSegmentLocked(TCPFlagACK, nil)
+		s.reassembleLocked(seg)
 	}
 }
 
@@ -506,11 +511,57 @@ func (s *TCPSocket) timeWaitExpiry() {
 
 	s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
 		"[%s:%d] TIME_WAIT expired (2×MSL=%.0fs) — CLOSED",
-		s.localIP, s.localPort, (2 * MSL).Seconds()))
+		s.localIP, s.localPort, (2*MSL).Seconds()))
 
 	if s.closedCh != nil {
 		s.closedCh <- nil
 	}
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Receive Buffer — out-of-order reassembly
+// ──────────────────────────────────────────────────────────────────────────────
+
+// reassembleLocked stores the segment payload in the receive buffer and flushes
+// any contiguous data to readyChan. Caller must hold s.mu.
+func (s *TCPSocket) reassembleLocked(seg *TCPSegment) {
+	s.receiveBuffer[seg.SeqNum] = seg.Payload
+
+	for {
+		data, ok := s.receiveBuffer[s.nextExpected]
+		if !ok {
+			break
+		}
+		chunk := make([]byte, len(data))
+		copy(chunk, data)
+		select {
+		case s.readyChan <- chunk:
+		default:
+		}
+		delete(s.receiveBuffer, s.nextExpected)
+		s.nextExpected += uint32(len(data))
+	}
+
+	s.ackNum = s.nextExpected
+	s.sendSegmentLocked(TCPFlagACK, nil)
+}
+
+// Send transmits data over an ESTABLISHED connection as a PSH|ACK segment.
+// Safe to call from any goroutine.
+func (s *TCPSocket) Send(data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != StateEstablished {
+		return fmt.Errorf("tcp send: not ESTABLISHED (current: %s)", s.state)
+	}
+	return s.sendSegmentLocked(TCPFlagPSH|TCPFlagACK, data)
+}
+
+// Recv returns the next in-order data chunk delivered by the remote peer.
+// Blocks until data is available or the socket is closed.
+func (s *TCPSocket) Recv() ([]byte, bool) {
+	data, ok := <-s.readyChan
+	return data, ok
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -532,13 +583,13 @@ func (s *TCPSocket) sendSegmentLocked(flags uint8, payload []byte) error {
 	}
 
 	seg := &TCPSegment{
-		SrcPort:    s.localPort,
-		DstPort:    s.remotePort,
-		SeqNum:     s.seqNum,
-		AckNum:     s.ackNum,
-		Flags:      flags,
-		Window:		65535,
-		Payload:    payload,
+		SrcPort: s.localPort,
+		DstPort: s.remotePort,
+		SeqNum:  s.seqNum,
+		AckNum:  s.ackNum,
+		Flags:   flags,
+		Window:  65535,
+		Payload: payload,
 	}
 
 	// Advance seqNum: SYN and FIN each consume 1; data consumes len(payload)
