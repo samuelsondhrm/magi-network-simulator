@@ -2,6 +2,7 @@
 package layer4
 
 import (
+	"encoding/binary"
 	"fmt"
 	"magi/event"
 	"sync"
@@ -329,17 +330,19 @@ func (s *TCPSocket) handleListen(srcIP string, seg *TCPSegment) {
 	}
 
 	child := &TCPSocket{
-		state:        StateSynRcvd,
-		localIP:      s.localIP,
-		localPort:    s.localPort,
-		remoteIP:     srcIP,
-		remotePort:   seg.SrcPort,
-		seqNum:       generateISN(),
-		ackNum:       seg.SeqNum + 1, // SYN consumes 1 seq num
-		bus:          s.bus,
-		sendIPFn:     s.sendIPFn,
-		pendingConns: make(map[string]*TCPSocket),
-		parent:       s,
+		state:         StateSynRcvd,
+		localIP:       s.localIP,
+		localPort:     s.localPort,
+		remoteIP:      srcIP,
+		remotePort:    seg.SrcPort,
+		seqNum:        generateISN(),
+		ackNum:        seg.SeqNum + 1, // SYN consumes 1 seq num
+		bus:           s.bus,
+		sendIPFn:      s.sendIPFn,
+		pendingConns:  make(map[string]*TCPSocket),
+		receiveBuffer: make(map[uint32][]byte),
+		readyChan:     make(chan []byte, 64),
+		parent:        s,
 	}
 
 	key := connKey(srcIP, seg.SrcPort)
@@ -374,6 +377,7 @@ func (s *TCPSocket) handleSynSent(seg *TCPSegment) {
 	}
 
 	s.ackNum = seg.SeqNum + 1 // SYN-ACK consumes 1 seq num
+	s.nextExpected = s.ackNum // first data byte expected
 	s.sendSegmentLocked(TCPFlagACK, nil)
 	s.setState(StateEstablished)
 
@@ -395,6 +399,7 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 		return
 	}
 
+	s.nextExpected = s.ackNum // first data byte expected
 	s.setState(StateEstablished)
 
 	s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
@@ -404,21 +409,27 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 	// Remove from parent's pending map and push to acceptQueue
 	if s.parent != nil {
 		key := connKey(s.remoteIP, s.remotePort)
+		s.parent.mu.Lock()
 		delete(s.parent.pendingConns, key)
-
 		select {
 		case s.parent.acceptQueue <- s:
 		default:
 			fmt.Printf("[tcp] accept queue full for [%s:%d], dropping\n", s.localIP, s.localPort)
 		}
+		s.parent.mu.Unlock()
 	}
 }
 
 // handleEstablished: ESTABLISHED — normal data transfer or passive close.
 func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
+	// Process payload first (even if FIN is also set)
+	if len(seg.Payload) > 0 {
+		s.reassembleLocked(seg)
+	}
+
 	// Passive close: remote sends FIN
 	if seg.HasFlag(TCPFlagFIN) {
-		s.ackNum = seg.SeqNum + 1
+		s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
 		s.sendSegmentLocked(TCPFlagACK, nil)
 		s.setState(StateCloseWait)
 
@@ -427,17 +438,13 @@ func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
 			s.localIP, s.localPort, s.remoteIP, s.remotePort))
 		return
 	}
-
-	if len(seg.Payload) > 0 && seg.HasFlag(TCPFlagPSH) {
-		s.reassembleLocked(seg)
-	}
 }
 
 // handleFinWait1: FIN_WAIT_1 — we sent FIN, waiting for ACK (and possibly FIN).
 func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
 	// Simultaneous close: remote sends FIN before we get ACK for ours
 	if seg.HasFlag(TCPFlagFIN) && !seg.HasFlag(TCPFlagACK) {
-		s.ackNum = seg.SeqNum + 1
+		s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
 		s.sendSegmentLocked(TCPFlagACK, nil)
 		s.setState(StateTimeWait)
 		s.publishEventLocked(event.EventTCPFin, fmt.Sprintf(
@@ -448,7 +455,7 @@ func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
 
 	// ACK for our FIN + simultaneous FIN (FIN-ACK)
 	if seg.HasFlag(TCPFlagACK) && seg.HasFlag(TCPFlagFIN) {
-		s.ackNum = seg.SeqNum + 1
+		s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
 		s.sendSegmentLocked(TCPFlagACK, nil)
 		s.setState(StateTimeWait)
 		s.publishEventLocked(event.EventTCPFin, fmt.Sprintf(
@@ -470,7 +477,7 @@ func (s *TCPSocket) handleFinWait2(seg *TCPSegment) {
 	if !seg.HasFlag(TCPFlagFIN) {
 		return
 	}
-	s.ackNum = seg.SeqNum + 1
+	s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
 	s.sendSegmentLocked(TCPFlagACK, nil)
 	s.setState(StateTimeWait)
 
@@ -601,7 +608,11 @@ func (s *TCPSocket) sendSegmentLocked(flags uint8, payload []byte) error {
 	}
 	s.seqNum += uint32(len(payload))
 
-	s.sendIPFn(s.remoteIP, seg.ToBytes())
+	segBytes := seg.ToBytes()
+	checksum := CalculateTCPChecksum(s.localIP, s.remoteIP, segBytes)
+	binary.BigEndian.PutUint16(segBytes[16:18], checksum)
+
+	s.sendIPFn(s.remoteIP, segBytes)
 	return nil
 }
 
