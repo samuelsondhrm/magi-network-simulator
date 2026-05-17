@@ -340,7 +340,7 @@ func filterNodes(nodes []core.Node, t core.NodeType) []core.Node {
 }
 
 func printHelp() {
-	fmt.Println(`
+	fmt.Print(`
 Magi System — Available Commands
 ═════════════════════════════════════════════════════════════════
 
