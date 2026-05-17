@@ -5,6 +5,8 @@ import (
 	"magi/core"
 	"magi/event"
 	"magi/layer2"
+	"magi/layer4"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +55,13 @@ type Host struct {
 	pingCounter     uint16
 	pendingPings    map[uint16]*pendingPing       // key: ICMP ID
 	tracerouteRuns  map[uint16]*tracerouteState    // key: ICMP ID
+
+	// TCP / L4 state
+	tcpSockets        map[uint16]*layer4.TCPSocket // key: local port
+	tcpSocketMu       sync.Mutex
+	nextEphemeralPort uint16
+	httpListener      *layer4.TCPSocket
+	httpStopCh        chan struct{}
 }
 
 // NewHost creates a new Host node.
@@ -65,16 +74,18 @@ func NewHost(name, ipCIDR, gateway string, bus *event.Bus) *Host {
 	}
 
 	return &Host{
-		Node:           base,
-		IPAddress:      ip,
-		SubnetMask:     mask,
-		DefaultGateway: gateway,
-		ARPCache:       make(map[string]string),
-		pendingQueue:   make(map[string][][]byte),
-		bus:            bus,
-		pingCounter:    1,
-		pendingPings:   make(map[uint16]*pendingPing),
-		tracerouteRuns: make(map[uint16]*tracerouteState),
+		Node:              base,
+		IPAddress:         ip,
+		SubnetMask:        mask,
+		DefaultGateway:    gateway,
+		ARPCache:          make(map[string]string),
+		pendingQueue:      make(map[string][][]byte),
+		bus:               bus,
+		pingCounter:       1,
+		pendingPings:      make(map[uint16]*pendingPing),
+		tracerouteRuns:    make(map[uint16]*tracerouteState),
+		tcpSockets:        make(map[uint16]*layer4.TCPSocket),
+		nextEphemeralPort: 49152,
 	}
 }
 
@@ -127,6 +138,30 @@ func (h *Host) HandleCommand(cmd core.Command) {
 
 	case "arp":
 		cmd.Result <- h.arpCacheString()
+
+	case "tcp_connect":
+		if len(cmd.Args) == 2 {
+			h.doTCPConnect(cmd.Args[0], cmd.Args[1], cmd.Result)
+			return
+		}
+		cmd.Result <- "[Error] usage: <host> tcp_connect <ip> <port>"
+
+	case "http_server":
+		if len(cmd.Args) >= 1 {
+			switch cmd.Args[0] {
+			case "start":
+				file := ""
+				if len(cmd.Args) >= 2 {
+					file = cmd.Args[1]
+				}
+				cmd.Result <- h.startHTTPServer(file)
+				return
+			case "stop":
+				cmd.Result <- h.stopHTTPServer()
+				return
+			}
+		}
+		cmd.Result <- "[Error] usage: <host> http_server start [file] | <host> http_server stop"
 
 	default:
 		base, _ := h.Node.(*core.NodeBase)
@@ -304,8 +339,18 @@ func (h *Host) handleIPv4(payload []byte) {
 		return
 	}
 
-	// Other protocols (TCP, UDP) — log for now
-	summary := fmt.Sprintf("[%s] Menerima IP Packet dari %s (protocol=%d)", h.GetName(), ipPkt.SourceIP, ipPkt.Protocol)
+	if ipPkt.Protocol == 6 { // TCP
+		h.handleTCP(ipPkt)
+		return
+	}
+
+	if ipPkt.Protocol == 17 { // UDP
+		h.handleUDP(ipPkt)
+		return
+	}
+
+	// Unknown protocol — log and ignore
+	summary := fmt.Sprintf("[%s] Menerima IP Packet dari %s (protocol=%d, tidak dikenal)", h.GetName(), ipPkt.SourceIP, ipPkt.Protocol)
 	fmt.Println(summary)
 	if h.bus != nil {
 		h.bus.Publish(event.SimEvent{
@@ -454,6 +499,147 @@ func (h *Host) handleICMPError(ipPkt *IPPacket, icmpMsg *ICMPMessage, errType st
 	// Unmatched — just log
 	summary := fmt.Sprintf("[%s] ICMP %s dari %s (unmatched)", h.GetName(), errType, ipPkt.SourceIP)
 	fmt.Println(summary)
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// TCP / UDP handling
+// ──────────────────────────────────────────────────────────────────────────────
+
+func (h *Host) handleTCP(ipPkt *IPPacket) {
+	seg, err := layer4.TCPSegmentFromBytes(ipPkt.Payload)
+	if err != nil {
+		return
+	}
+
+	// Validate TCP checksum (pseudo-header + segment)
+	if !layer4.ValidateTCPChecksum(ipPkt.SourceIP, h.IPAddress, ipPkt.Payload) {
+		fmt.Printf("[%s] TCP segment dari %s:%d di-drop: checksum tidak valid\n", h.GetName(), ipPkt.SourceIP, seg.SrcPort)
+		return
+	}
+
+	h.tcpSocketMu.Lock()
+	sock, ok := h.tcpSockets[seg.DstPort]
+	h.tcpSocketMu.Unlock()
+
+	if !ok {
+		// No socket for this port — ignore (real TCP would send RST)
+		return
+	}
+
+	sock.HandleIncoming(ipPkt.SourceIP, seg)
+}
+
+func (h *Host) handleUDP(ipPkt *IPPacket) {
+	// UDP minimal dispatch for M3 — just log
+	summary := fmt.Sprintf("[%s] Menerima UDP datagram dari %s (protocol=17, belum diimplementasi penuh)", h.GetName(), ipPkt.SourceIP)
+	fmt.Println(summary)
+}
+
+func (h *Host) getTCPSendFn() func(destIP string, segBytes []byte) {
+	return func(destIP string, segBytes []byte) {
+		ipPkt := &IPPacket{
+			VersionIHL: 0x45,
+			TTL:        64,
+			Protocol:   6, // TCP
+			SourceIP:   h.IPAddress,
+			DestIP:     destIP,
+			Payload:    segBytes,
+		}
+		h.SendIP(destIP, ipPkt.ToBytes())
+	}
+}
+
+func (h *Host) allocateEphemeralPort() (uint16, bool) {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+
+	start := h.nextEphemeralPort
+	for {
+		if _, used := h.tcpSockets[start]; !used {
+			h.nextEphemeralPort = start + 1
+			if h.nextEphemeralPort > 65535 {
+				h.nextEphemeralPort = 49152
+			}
+			return start, true
+		}
+		start++
+		if start > 65535 {
+			start = 49152
+		}
+		if start == h.nextEphemeralPort {
+			return 0, false
+		}
+	}
+}
+
+func (h *Host) doTCPConnect(remoteIP, remotePortStr string, result chan string) {
+	go func() {
+		port, err := strconv.Atoi(remotePortStr)
+		if err != nil || port < 1 || port > 65535 {
+			result <- "[Error] port tidak valid (harus 1-65535)"
+			return
+		}
+
+		localPort, ok := h.allocateEphemeralPort()
+		if !ok {
+			result <- "[Error] tidak ada port ephemeral yang tersedia"
+			return
+		}
+
+		sock := layer4.NewTCPSocket(h.IPAddress, localPort, h.bus, h.getTCPSendFn())
+
+		h.tcpSocketMu.Lock()
+		h.tcpSockets[localPort] = sock
+		h.tcpSocketMu.Unlock()
+
+		err = sock.Connect(remoteIP, uint16(port))
+		if err != nil {
+			h.tcpSocketMu.Lock()
+			delete(h.tcpSockets, localPort)
+			h.tcpSocketMu.Unlock()
+			result <- fmt.Sprintf("[Error] tcp_connect ke %s:%d gagal: %v", remoteIP, port, err)
+			return
+		}
+
+		result <- fmt.Sprintf("[%s] tcp_connect ke %s:%d berhasil — state: %s", h.GetName(), remoteIP, port, sock.GetState())
+	}()
+}
+
+func (h *Host) startHTTPServer(file string) string {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+
+	if h.httpListener != nil && h.httpListener.GetState() != layer4.StateClosed {
+		return fmt.Sprintf("[%s] HTTP server sudah berjalan di port 80", h.GetName())
+	}
+
+	if _, used := h.tcpSockets[80]; used {
+		return fmt.Sprintf("[%s] Port 80 sudah digunakan", h.GetName())
+	}
+
+	sock := layer4.NewTCPSocket(h.IPAddress, 80, h.bus, h.getTCPSendFn())
+	if err := sock.Listen(); err != nil {
+		return fmt.Sprintf("[Error] %v", err)
+	}
+
+	h.tcpSockets[80] = sock
+	h.httpListener = sock
+
+	// TODO(M4): spawn accept goroutine for real HTTP request handling
+	return fmt.Sprintf("[%s] HTTP server started on port 80", h.GetName())
+}
+
+func (h *Host) stopHTTPServer() string {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+
+	if h.httpListener == nil {
+		return fmt.Sprintf("[%s] HTTP server tidak sedang berjalan", h.GetName())
+	}
+
+	delete(h.tcpSockets, 80)
+	h.httpListener = nil
+	return fmt.Sprintf("[%s] HTTP server stopped", h.GetName())
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
