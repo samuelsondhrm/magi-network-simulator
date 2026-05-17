@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+	"time"
 )
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -532,5 +533,309 @@ func assertSegmentsEqual(t *testing.T, want, got *TCPSegment) {
 	}
 	if want.UrgentPtr != got.UrgentPtr {
 		t.Errorf("UrgentPtr: want %d, got %d", want.UrgentPtr, got.UrgentPtr)
+	}
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// State Machine Tests
+// ──────────────────────────────────────────────────────────────────────────────
+
+// TestTCPStateMachine_ThreeWayHandshake simulates a complete active open + passive open.
+func TestTCPStateMachine_ThreeWayHandshake(t *testing.T) {
+	client := NewTCPSocket("192.168.1.10", 49152, nil, func(destIP string, segBytes []byte) {})
+	server := NewTCPSocket("10.0.0.5", 80, nil, func(destIP string, segBytes []byte) {})
+
+	if client.GetState() != StateClosed || server.GetState() != StateClosed {
+		t.Fatal("initial state must be CLOSED")
+	}
+
+	// Server LISTEN
+	if err := server.Listen(); err != nil {
+		t.Fatalf("server listen: %v", err)
+	}
+	if server.GetState() != StateListen {
+		t.Fatalf("server state after Listen: want LISTEN, got %s", server.GetState())
+	}
+
+	// Step 1: Client sends SYN (simulated by calling Connect's first half manually to avoid blocking)
+	client.mu.Lock()
+	client.remoteIP = "10.0.0.5"
+	client.remotePort = 80
+	client.seqNum = 1000
+	client.connectedCh = make(chan error, 1)
+	client.setState(StateSynSent)
+	client.mu.Unlock()
+
+	// Build and deliver SYN to server
+	synSeg := &TCPSegment{SrcPort: 49152, DstPort: 80, SeqNum: 1000, Flags: TCPFlagSYN}
+	server.HandleIncoming("192.168.1.10", synSeg)
+
+	// Server should have spawned a child in SYN_RCVD
+	server.mu.Lock()
+	if len(server.pendingConns) != 1 {
+		t.Fatalf("server should have 1 pending conn, got %d", len(server.pendingConns))
+	}
+	var child *TCPSocket
+	for _, c := range server.pendingConns {
+		child = c
+		break
+	}
+	server.mu.Unlock()
+
+	if child == nil {
+		t.Fatal("child socket is nil")
+	}
+	if child.GetState() != StateSynRcvd {
+		t.Fatalf("child state: want SYN_RCVD, got %s", child.GetState())
+	}
+
+	// Step 2: Server child sends SYN-ACK — simulate delivery to client
+	// The child's seqNum was generateISN(); we read it.
+	child.mu.Lock()
+	serverISN := child.seqNum - 1 // seqNum already incremented by SYN
+	child.mu.Unlock()
+
+	client.mu.Lock()
+	clientSeqAfterSyn := client.seqNum // should be 1001
+	client.mu.Unlock()
+
+	synAckSeg := &TCPSegment{SrcPort: 80, DstPort: 49152, SeqNum: serverISN, AckNum: clientSeqAfterSyn, Flags: TCPFlagSYN | TCPFlagACK}
+	client.HandleIncoming("10.0.0.5", synAckSeg)
+
+	if client.GetState() != StateEstablished {
+		t.Fatalf("client state after SYN-ACK: want ESTABLISHED, got %s", client.GetState())
+	}
+
+	// Step 3: Client sends ACK — simulate delivery to server child
+	ackSeg := &TCPSegment{SrcPort: 49152, DstPort: 80, SeqNum: clientSeqAfterSyn, AckNum: serverISN + 1, Flags: TCPFlagACK}
+	child.HandleIncoming("192.168.1.10", ackSeg)
+
+	if child.GetState() != StateEstablished {
+		t.Fatalf("child state after ACK: want ESTABLISHED, got %s", child.GetState())
+	}
+
+	// Child should have been moved to acceptQueue
+	select {
+	case accepted := <-server.acceptQueue:
+		if accepted != child {
+			t.Fatal("accepted socket is not the child")
+		}
+	default:
+		t.Fatal("expected child in acceptQueue")
+	}
+}
+
+// TestTCPStateMachine_SendBeforeEstablished ensures data cannot be sent in SYN_SENT.
+func TestTCPStateMachine_SendBeforeEstablished(t *testing.T) {
+	client := NewTCPSocket("192.168.1.10", 49152, nil, func(destIP string, segBytes []byte) {})
+	client.mu.Lock()
+	client.remoteIP = "10.0.0.5"
+	client.remotePort = 80
+	client.setState(StateSynSent)
+	client.mu.Unlock()
+
+	if err := client.Send([]byte("data")); err == nil {
+		t.Fatal("expected error sending data in SYN_SENT, got nil")
+	}
+}
+
+// TestTCPStateMachine_ActiveClose simulates a 4-way teardown from ESTABLISHED.
+func TestTCPStateMachine_ActiveClose(t *testing.T) {
+	client := NewTCPSocket("192.168.1.10", 49152, nil, func(destIP string, segBytes []byte) {})
+	client.mu.Lock()
+	client.remoteIP = "10.0.0.5"
+	client.remotePort = 80
+	client.seqNum = 5000
+	client.ackNum = 8000
+	client.setState(StateEstablished)
+	client.mu.Unlock()
+
+	// Initiate active close in a goroutine (it blocks waiting for teardown)
+	closed := make(chan error, 1)
+	go func() {
+		closed <- client.Close()
+	}()
+
+	// After Close(), client should be in FIN_WAIT_1
+	// Give it a moment to send FIN and transition
+	time.Sleep(50 * time.Millisecond)
+	if client.GetState() != StateFinWait1 {
+		t.Fatalf("client state after Close: want FIN_WAIT_1, got %s", client.GetState())
+	}
+
+	// Remote sends ACK for our FIN
+	ackSeg := &TCPSegment{SrcPort: 80, DstPort: 49152, SeqNum: 8000, AckNum: 5001, Flags: TCPFlagACK}
+	client.HandleIncoming("10.0.0.5", ackSeg)
+
+	if client.GetState() != StateFinWait2 {
+		t.Fatalf("client state after ACK-of-FIN: want FIN_WAIT_2, got %s", client.GetState())
+	}
+
+	// Remote sends FIN
+	finSeg := &TCPSegment{SrcPort: 80, DstPort: 49152, SeqNum: 8000, AckNum: 5001, Flags: TCPFlagFIN}
+	client.HandleIncoming("10.0.0.5", finSeg)
+
+	if client.GetState() != StateTimeWait {
+		t.Fatalf("client state after remote FIN: want TIME_WAIT, got %s", client.GetState())
+	}
+
+	// Wait for 2*MSL timer to expire (use short MSL for test)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("timeout waiting for active close to complete")
+	}
+
+	if client.GetState() != StateClosed {
+		t.Fatalf("client final state: want CLOSED, got %s", client.GetState())
+	}
+}
+
+// TestTCPStateMachine_PassiveClose simulates server-side passive close.
+func TestTCPStateMachine_PassiveClose(t *testing.T) {
+	server := NewTCPSocket("10.0.0.5", 80, nil, func(destIP string, segBytes []byte) {})
+	server.mu.Lock()
+	server.remoteIP = "192.168.1.10"
+	server.remotePort = 49152
+	server.seqNum = 2000
+	server.ackNum = 3000
+	server.setState(StateEstablished)
+	server.mu.Unlock()
+
+	// Remote sends FIN
+	finSeg := &TCPSegment{SrcPort: 49152, DstPort: 80, SeqNum: 3000, AckNum: 2000, Flags: TCPFlagFIN}
+	server.HandleIncoming("192.168.1.10", finSeg)
+
+	if server.GetState() != StateCloseWait {
+		t.Fatalf("server state after remote FIN: want CLOSE_WAIT, got %s", server.GetState())
+	}
+
+	// Server calls Close() to complete teardown
+	closed := make(chan error, 1)
+	go func() {
+		closed <- server.Close()
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if server.GetState() != StateLastAck {
+		t.Fatalf("server state after Close: want LAST_ACK, got %s", server.GetState())
+	}
+
+	// Remote sends final ACK
+	ackSeg := &TCPSegment{SrcPort: 49152, DstPort: 80, SeqNum: 3001, AckNum: 2001, Flags: TCPFlagACK}
+	server.HandleIncoming("192.168.1.10", ackSeg)
+
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for passive close to complete")
+	}
+
+	if server.GetState() != StateClosed {
+		t.Fatalf("server final state: want CLOSED, got %s", server.GetState())
+	}
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Receive Buffer / Reassembly Tests
+// ──────────────────────────────────────────────────────────────────────────────
+
+// TestTCPReceiveBuffer_InOrderReassembly tests basic in-order data delivery.
+func TestTCPReceiveBuffer_InOrderReassembly(t *testing.T) {
+	s := NewTCPSocket("10.0.0.5", 80, nil, func(destIP string, segBytes []byte) {})
+	s.mu.Lock()
+	s.nextExpected = 1000
+	s.ackNum = 1000
+	s.setState(StateEstablished)
+	s.mu.Unlock()
+
+	seg := &TCPSegment{SeqNum: 1000, Payload: []byte("hello")}
+	s.HandleIncoming("192.168.1.10", seg)
+
+	data, ok := s.Recv()
+	if !ok {
+		t.Fatal("expected data from Recv")
+	}
+	if string(data) != "hello" {
+		t.Fatalf("payload mismatch: want %q, got %q", "hello", string(data))
+	}
+}
+
+// TestTCPReceiveBuffer_OutOfOrderReassembly tests that out-of-order segments
+// are buffered and delivered in order once the missing segment arrives.
+func TestTCPReceiveBuffer_OutOfOrderReassembly(t *testing.T) {
+	s := NewTCPSocket("10.0.0.5", 80, nil, func(destIP string, segBytes []byte) {})
+	s.mu.Lock()
+	s.nextExpected = 500
+	s.ackNum = 500
+	s.setState(StateEstablished)
+	s.mu.Unlock()
+
+	// Deliver second segment first (out-of-order) — starts right after first segment ends
+	seg2 := &TCPSegment{SeqNum: 506, Payload: []byte("world")}
+	s.HandleIncoming("192.168.1.10", seg2)
+
+	// Recv should block because we don't have the first segment yet
+	select {
+	case <-s.readyChan:
+		t.Fatal("should not have data before first segment arrives")
+	case <-time.After(100 * time.Millisecond):
+		// expected
+	}
+
+	// Now deliver the first segment
+	seg1 := &TCPSegment{SeqNum: 500, Payload: []byte("hello ")}
+	s.HandleIncoming("192.168.1.10", seg1)
+
+	// Both should now be available in order (500 + 6 = 506, contiguous)
+	data1, ok := s.Recv()
+	if !ok {
+		t.Fatal("expected first data chunk")
+	}
+	if string(data1) != "hello " {
+		t.Fatalf("first chunk mismatch: want %q, got %q", "hello ", string(data1))
+	}
+
+	data2, ok := s.Recv()
+	if !ok {
+		t.Fatal("expected second data chunk")
+	}
+	if string(data2) != "world" {
+		t.Fatalf("second chunk mismatch: want %q, got %q", "world", string(data2))
+	}
+}
+
+// TestTCPReceiveBuffer_AckAfterReassembly verifies that an ACK is sent
+// after reassembling contiguous data.
+func TestTCPReceiveBuffer_AckAfterReassembly(t *testing.T) {
+	var ackSeg *TCPSegment
+	s := NewTCPSocket("10.0.0.5", 80, nil, func(destIP string, segBytes []byte) {
+		seg, _ := TCPSegmentFromBytes(segBytes)
+		ackSeg = seg
+	})
+	s.mu.Lock()
+	s.nextExpected = 200
+	s.ackNum = 200
+	s.setState(StateEstablished)
+	s.mu.Unlock()
+
+	seg := &TCPSegment{SeqNum: 200, Payload: []byte("data")}
+	s.HandleIncoming("192.168.1.10", seg)
+
+	if ackSeg == nil {
+		t.Fatal("expected ACK segment to be sent")
+	}
+	if !ackSeg.HasFlag(TCPFlagACK) {
+		t.Fatalf("expected ACK flag, got %s", FlagsToString(ackSeg.Flags))
+	}
+	wantAckNum := uint32(204) // 200 + len("data")
+	if ackSeg.AckNum != wantAckNum {
+		t.Fatalf("ACK number: want %d, got %d", wantAckNum, ackSeg.AckNum)
 	}
 }
