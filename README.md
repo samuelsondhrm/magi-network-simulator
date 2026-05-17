@@ -34,9 +34,9 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 - [x] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (_Interface_, _Link_), struktur dasar _Packet_ yang mendukung konversi ke _byte_ mentah, dan memuat topologi JSON.
 - [x] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
 - [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
-- [ ] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
+- [x] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
 - [ ] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-- [ ] **Milestone 5: Fitur Bonus** - [Sebutkan fitur lanjutan yang kelompok Anda targetkan, misal: *Topology Visualizer*, *IP Fragmentation*, *ACL*, *NAT/PAT*, *RIPv2*, atau *Asynchronous Engine*].
+- [ ] **Milestone 5: Fitur Bonus** - Web Dashboard (+8), RIPv2 (+5), Concurrent Engine (+15) — sudah menjadi fondasi arsitektur.
 
 ## Pembagian Tugas
 
@@ -59,3 +59,13 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 | **Nicholas Wise Saragih Sumbayak (13524037)**  | L2 CLI commands (`mac`, `arp`), real Link wiring di topology loader & CLI, integration testing end-to-end |
 | **Muhammad Jordan Ferimeison (13524047)**      | `layer2/arp.go`, ARP message serialization/deserialization + ARPCache struct                              |
 | **Miguel Rangga Deardo Sinaga (13524069)**     | `layer2/switch.go`, Switch node dengan MAC Table (VLAN-aware), flooding, dan unicast forwarding           |
+
+### Milestone 3
+
+| Anggota                                        | Tugas                                                                                                     |
+| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer4/tcp.go`, TCP Segment serialization/deserialization + Pseudo-Header checksum                       |
+| **Muhammad Jordan Ferimeison (13524047)**      | `layer4/tcp_socket.go` (state machine), TCP State Machine: 3-Way Handshake, FIN handling, TIME_WAIT       |
+| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer4/tcp_socket.go` (buffer + teardown), Receive Buffer reassembly, 4-Way Teardown, Close()            |
+| **Mikhael Benrael Tampubolon (13524009)**      | `layer4/udp.go`, UDP Datagram serialization/deserialization + Pseudo-Header checksum                      |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | L4 CLI commands (`tcp_connect`, `http_server`), Host TCP socket registry & dispatch, integration testing  |
