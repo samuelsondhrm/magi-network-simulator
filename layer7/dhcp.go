@@ -1,0 +1,380 @@
+package layer7
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"magi/core"
+	"time"
+)
+
+// DHCP Message Types
+const (
+	DHCPDiscover uint8 = 1
+	DHCPOffer    uint8 = 2
+	DHCPRequest  uint8 = 3
+	DHCPAck      uint8 = 4
+)
+
+// DHCPMessage represents the custom DHCP message structure for the simulator.
+type DHCPMessage struct {
+	MessageType uint8
+	XID         uint32 // transaction ID
+	ClientMAC   string // format "xx:xx:xx:xx:xx:xx"
+	OfferedIP   string // format "a.b.c.d"
+	SubnetMask  string // format "a.b.c.d"
+	Gateway     string // format "a.b.c.d"
+	DNS         string // format "a.b.c.d"
+	LeaseTime   int
+}
+
+// ToBytes serialises the DHCP message into a 31-byte binary format.
+// [0:1] MessageType
+// [1:5] XID
+// [5:11] ClientMAC
+// [11:15] OfferedIP
+// [15:19] SubnetMask
+// [19:23] Gateway
+// [23:27] DNS
+// [27:31] LeaseTime
+func (m *DHCPMessage) ToBytes() []byte {
+	buf := make([]byte, 31)
+
+	buf[0] = m.MessageType
+	binary.BigEndian.PutUint32(buf[1:5], m.XID)
+
+	mac, _ := parseMAC(m.ClientMAC)
+	copy(buf[5:11], mac[:])
+
+	ipOff, _ := parseIPv4(m.OfferedIP)
+	copy(buf[11:15], ipOff[:])
+
+	ipSub, _ := parseIPv4(m.SubnetMask)
+	copy(buf[15:19], ipSub[:])
+
+	ipGw, _ := parseIPv4(m.Gateway)
+	copy(buf[19:23], ipGw[:])
+
+	ipDns, _ := parseIPv4(m.DNS)
+	copy(buf[23:27], ipDns[:])
+
+	binary.BigEndian.PutUint32(buf[27:31], uint32(m.LeaseTime))
+
+	return buf
+}
+
+// DHCPMessageFromBytes deserialises a 31-byte wire format into a DHCPMessage.
+func DHCPMessageFromBytes(data []byte) (*DHCPMessage, error) {
+	if len(data) < 31 {
+		return nil, fmt.Errorf("dhcp: payload too short (%d bytes, need 31)", len(data))
+	}
+
+	m := &DHCPMessage{}
+	m.MessageType = data[0]
+	m.XID = binary.BigEndian.Uint32(data[1:5])
+
+	var mac [6]byte
+	copy(mac[:], data[5:11])
+	m.ClientMAC = formatMAC(mac)
+
+	m.OfferedIP = formatIPv4(data[11:15])
+	m.SubnetMask = formatIPv4(data[15:19])
+	m.Gateway = formatIPv4(data[19:23])
+	m.DNS = formatIPv4(data[23:27])
+
+	m.LeaseTime = int(binary.BigEndian.Uint32(data[27:31]))
+
+	return m, nil
+}
+
+// DHCPServer implements a simple DHCP server over MagiSocket UDP.
+type DHCPServer struct {
+	host   core.Node
+	pool   []string
+	leases map[string]string // MAC -> allocated IP
+	socket *MagiSocket
+}
+
+// NewDHCPServer creates a new DHCP Server instance.
+func NewDHCPServer(host core.Node, ipPool []string) *DHCPServer {
+	return &DHCPServer{
+		host:   host,
+		pool:   ipPool,
+		leases: make(map[string]string),
+	}
+}
+
+// Start binds UDP port 67 and loops to handle incoming DHCP Discover and Request messages.
+func (s *DHCPServer) Start() {
+	var err error
+	s.socket, err = NewSocket(s.host, AF_INET, SOCK_DGRAM)
+	if err != nil {
+		fmt.Printf("dhcp_server: failed to create socket: %v\n", err)
+		return
+	}
+
+	err = s.socket.Bind("0.0.0.0", 67)
+	if err != nil {
+		fmt.Printf("dhcp_server: failed to bind port 67: %v\n", err)
+		return
+	}
+
+	for {
+		data, srcIP, srcPort, err := s.socket.RecvFrom(0)
+		if err != nil {
+			fmt.Printf("dhcp_server: socket error: %v\n", err)
+			break
+		}
+
+		msg, err := DHCPMessageFromBytes(data)
+		if err != nil {
+			fmt.Printf("dhcp_server: failed to parse message: %v\n", err)
+			continue
+		}
+
+		switch msg.MessageType {
+		case DHCPDiscover:
+			offeredIP := ""
+			if existingIP, ok := s.leases[msg.ClientMAC]; ok {
+				offeredIP = existingIP
+			} else {
+				for _, ip := range s.pool {
+					inUse := false
+					for _, usedIP := range s.leases {
+						if ip == usedIP {
+							inUse = true
+							break
+						}
+					}
+					if !inUse {
+						offeredIP = ip
+						break
+					}
+				}
+			}
+
+			if offeredIP == "" {
+				fmt.Printf("dhcp_server: no IPs available in pool\n")
+				continue
+			}
+
+			serverIP := s.host.GetMeta()["IP"]
+			if serverIP == "" {
+				serverIP = "0.0.0.0"
+			}
+
+			offer := &DHCPMessage{
+				MessageType: DHCPOffer,
+				XID:         msg.XID,
+				ClientMAC:   msg.ClientMAC,
+				OfferedIP:   offeredIP,
+				SubnetMask:  "255.255.255.0", // default assumption for sim
+				Gateway:     serverIP,
+				DNS:         serverIP,
+				LeaseTime:   86400,
+			}
+
+			replyIP := srcIP
+			if replyIP == "0.0.0.0" {
+				replyIP = "255.255.255.255" // Broadcast reply
+			}
+
+			s.socket.SendTo(replyIP, srcPort, offer.ToBytes())
+
+		case DHCPRequest:
+			s.leases[msg.ClientMAC] = msg.OfferedIP
+			ack := &DHCPMessage{
+				MessageType: DHCPAck,
+				XID:         msg.XID,
+				ClientMAC:   msg.ClientMAC,
+				OfferedIP:   msg.OfferedIP,
+				SubnetMask:  msg.SubnetMask,
+				Gateway:     msg.Gateway,
+				DNS:         msg.DNS,
+				LeaseTime:   msg.LeaseTime,
+			}
+
+			replyIP := srcIP
+			if replyIP == "0.0.0.0" {
+				replyIP = "255.255.255.255"
+			}
+			s.socket.SendTo(replyIP, srcPort, ack.ToBytes())
+		}
+	}
+}
+
+// DHCPClient implements a simple DHCP client to retrieve an IP address via DORA flow.
+type DHCPClient struct {
+	host core.Node
+}
+
+// NewDHCPClient creates a new DHCP Client.
+func NewDHCPClient(host core.Node) *DHCPClient {
+	return &DHCPClient{host: host}
+}
+
+// Discover executes the DORA process to get an IP address, returning the allocated IP.
+func (c *DHCPClient) Discover() (string, error) {
+	socket, err := NewSocket(c.host, AF_INET, SOCK_DGRAM)
+	if err != nil {
+		return "", fmt.Errorf("dhcp_client: failed to create socket: %w", err)
+	}
+	defer socket.Close()
+
+	// Client uses port 68
+	err = socket.Bind("0.0.0.0", 68)
+	if err != nil {
+		return "", fmt.Errorf("dhcp_client: failed to bind: %w", err)
+	}
+
+	mac := c.host.GetMeta()["MAC"]
+	if mac == "" {
+		mac = "00:11:22:33:44:55" // fallback dummy MAC
+	}
+
+	var xidBytes [4]byte
+	rand.Read(xidBytes[:])
+	xid := binary.BigEndian.Uint32(xidBytes[:])
+
+	discover := &DHCPMessage{
+		MessageType: DHCPDiscover,
+		XID:         xid,
+		ClientMAC:   mac,
+	}
+
+	err = socket.SendTo("255.255.255.255", 67, discover.ToBytes())
+	if err != nil {
+		return "", fmt.Errorf("dhcp_client: failed to send discover: %w", err)
+	}
+
+	offerChan := make(chan *DHCPMessage, 1)
+	go func() {
+		for {
+			data, _, _, err := socket.RecvFrom(0)
+			if err != nil {
+				return
+			}
+			msg, err := DHCPMessageFromBytes(data)
+			if err == nil && msg.MessageType == DHCPOffer && msg.XID == xid {
+				offerChan <- msg
+				return
+			}
+		}
+	}()
+
+	var offer *DHCPMessage
+	select {
+	case offer = <-offerChan:
+	case <-time.After(2 * time.Second):
+		return "", fmt.Errorf("dhcp_client: timeout waiting for offer")
+	}
+
+	request := &DHCPMessage{
+		MessageType: DHCPRequest,
+		XID:         offer.XID,
+		ClientMAC:   offer.ClientMAC,
+		OfferedIP:   offer.OfferedIP,
+		SubnetMask:  offer.SubnetMask,
+		Gateway:     offer.Gateway,
+		DNS:         offer.DNS,
+		LeaseTime:   offer.LeaseTime,
+	}
+
+	err = socket.SendTo("255.255.255.255", 67, request.ToBytes())
+	if err != nil {
+		return "", fmt.Errorf("dhcp_client: failed to send request: %w", err)
+	}
+
+	ackChan := make(chan *DHCPMessage, 1)
+	go func() {
+		for {
+			data, _, _, err := socket.RecvFrom(0)
+			if err != nil {
+				return
+			}
+			msg, err := DHCPMessageFromBytes(data)
+			if err == nil && msg.MessageType == DHCPAck && msg.XID == xid {
+				ackChan <- msg
+				return
+			}
+		}
+	}()
+
+	select {
+	case ack := <-ackChan:
+		meta := c.host.GetMeta()
+		meta["IP"] = ack.OfferedIP
+		if ack.Gateway != "" && ack.Gateway != "0.0.0.0" {
+			meta["Gateway"] = ack.Gateway
+		}
+		return ack.OfferedIP, nil
+	case <-time.After(2 * time.Second):
+		return "", fmt.Errorf("dhcp_client: timeout waiting for ack")
+	}
+}
+
+// Helper parsing functions
+
+func parseMAC(mac string) ([6]byte, error) {
+	var result [6]byte
+	if mac == "" {
+		return result, nil
+	}
+	var m1, m2, m3, m4, m5, m6 int
+	n, err := fmt.Sscanf(mac, "%x:%x:%x:%x:%x:%x", &m1, &m2, &m3, &m4, &m5, &m6)
+	if err != nil || n != 6 {
+		return result, fmt.Errorf("invalid MAC address '%s'", mac)
+	}
+	result[0] = byte(m1)
+	result[1] = byte(m2)
+	result[2] = byte(m3)
+	result[3] = byte(m4)
+	result[4] = byte(m5)
+	result[5] = byte(m6)
+	return result, nil
+}
+
+func formatMAC(b [6]byte) string {
+	empty := true
+	for _, v := range b {
+		if v != 0 {
+			empty = false
+			break
+		}
+	}
+	if empty {
+		return ""
+	}
+	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
+}
+
+func parseIPv4(ip string) ([4]byte, error) {
+	var result [4]byte
+	if ip == "" {
+		return result, nil
+	}
+	var a, b, c, d int
+	n, err := fmt.Sscanf(ip, "%d.%d.%d.%d", &a, &b, &c, &d)
+	if err != nil || n != 4 {
+		return result, fmt.Errorf("invalid IPv4 address '%s'", ip)
+	}
+	result[0], result[1], result[2], result[3] = byte(a), byte(b), byte(c), byte(d)
+	return result, nil
+}
+
+func formatIPv4(b []byte) string {
+	if len(b) < 4 {
+		return ""
+	}
+	empty := true
+	for _, v := range b {
+		if v != 0 {
+			empty = false
+			break
+		}
+	}
+	if empty {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", b[0], b[1], b[2], b[3])
+}
