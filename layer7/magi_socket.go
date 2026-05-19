@@ -1,7 +1,3 @@
-// Package layer7 implements application-layer protocols for the Magi simulator.
-//
-// magi_socket.go — Samson
-//
 // MagiSocket provides a BSD-socket-style API that wraps layer4 TCPSocket and
 // UDPDatagram. All L7 protocol implementations (DHCP, DNS, HTTP) consume this
 // API instead of directly interacting with layer4 primitives.
@@ -146,7 +142,6 @@ func (s *MagiSocket) Listen(backlog int) error {
 
 	sock := layer4.NewTCPSocket(s.localIP, uint16(s.localPort), s.bus, s.host.GetTCPSendFn())
 
-	// Set callback so child connections auto-register in host's dual-map
 	sock.OnChildEstablished = func(remoteIP string, remotePort, localPort uint16, child *layer4.TCPSocket) {
 		childKey := fmt.Sprintf("%s:%d:%d", remoteIP, remotePort, localPort)
 		s.host.RegisterTCPConnection(childKey, child)
@@ -182,7 +177,6 @@ func (s *MagiSocket) Accept() (*MagiSocket, string, error) {
 	listenerSock := s.tcpSocket
 	s.mu.Unlock()
 
-	// Block until a child socket is fully established (3-way handshake done)
 	child, err := listenerSock.Accept()
 	if err != nil {
 		return nil, "", fmt.Errorf("magi_socket: accept: %w", err)
@@ -264,8 +258,7 @@ func (s *MagiSocket) Connect(ip string, port int) error {
 	// Register in host's connection map BEFORE Connect so incoming SYN-ACK can be dispatched
 	s.host.RegisterTCPConnection(connKey, sock)
 
-	// Connect blocks until ESTABLISHED or timeout — release mu so HandleIncoming can proceed
-	s.mu.Unlock()
+	// Connect blocks until ESTABLISHED or timeout
 	err := sock.Connect(ip, uint16(port))
 	s.mu.Lock()
 
@@ -343,7 +336,6 @@ func (s *MagiSocket) Recv(bufSize int) ([]byte, error) {
 		return data, nil
 	}
 
-	// UDP
 	ch := s.udpRecvChan
 	s.mu.Unlock()
 	if ch == nil {
@@ -378,7 +370,6 @@ func (s *MagiSocket) SendTo(ip string, port int, data []byte) error {
 		return fmt.Errorf("magi_socket: SendTo() only valid for SOCK_DGRAM")
 	}
 
-	// Auto-bind if needed
 	if !s.bound {
 		ephPort, ok := s.host.AllocateEphemeralPort()
 		if !ok {
@@ -459,7 +450,6 @@ func (s *MagiSocket) Close() error {
 		return nil
 	}
 
-	// UDP
 	localPort := s.localPort
 	ch := s.udpRecvChan
 	s.mu.Unlock()
@@ -487,7 +477,6 @@ func (s *MagiSocket) sendUDPLocked(destIP string, dstPort uint16, payload []byte
 	}
 	dgBytes := datagram.ToBytes()
 
-	// Calculate and embed checksum
 	checksum := layer4.CalculateUDPChecksum(s.localIP, destIP, datagram)
 	binary.BigEndian.PutUint16(dgBytes[6:8], checksum)
 
