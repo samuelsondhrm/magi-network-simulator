@@ -262,6 +262,7 @@ func validateNodeCommand(node core.Node, verb string, args []string) error {
 	hostOnly := map[string]bool{
 		"ping": true, "traceroute": true, "tcp_connect": true,
 		"http_get": true, "http_server": true, "dhcp_discover": true,
+		"udp_send": true, "udp_listen": true,
 	}
 	routerOnly := map[string]bool{"route": true}
 	switchOnly := map[string]bool{"mac": true}
@@ -323,6 +324,14 @@ func validateHostCommand(verb string, args []string) error {
 		if len(args) != 0 {
 			return fmt.Errorf("usage: <host> dhcp_discover (no extra arguments)")
 		}
+	case "udp_send":
+		if len(args) < 3 {
+			return fmt.Errorf("usage: <host> udp_send <ip> <port> <msg...>")
+		}
+	case "udp_listen":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: <host> udp_listen <port>")
+		}
 	}
 	return nil
 }
@@ -352,6 +361,8 @@ Magi System — Available Commands
     <host> http_server start [file]  Start a simple HTTP server
     <host> http_server stop          Stop the HTTP server
     <host> dhcp_discover             Request IP allocation from DHCP server
+    <host> udp_send <ip> <port> <msg> Send a UDP datagram
+    <host> udp_listen <port>         Listen for incoming UDP datagrams
 
   Inspection:
     <router> route                   Show router's routing table

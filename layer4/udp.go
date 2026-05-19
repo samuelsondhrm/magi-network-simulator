@@ -130,3 +130,50 @@ func CalculateUDPChecksum(srcIP, dstIP string, d *UDPDatagram) uint16 {
 	// Kembalikan one's complement
 	return ^uint16(sum)
 }
+
+// ValidateUDPChecksum verifies a received UDP datagram's checksum using the
+// pseudo-header. Returns true if the checksum is valid (or if checksum is 0,
+// meaning the sender chose not to compute it — allowed by RFC 768).
+func ValidateUDPChecksum(srcIP, dstIP string, udpBytes []byte) bool {
+	if len(udpBytes) < 8 {
+		return false
+	}
+	// Checksum field at bytes 6-7; if zero, sender opted out
+	ckField := uint16(udpBytes[6])<<8 | uint16(udpBytes[7])
+	if ckField == 0 {
+		return true
+	}
+
+	srcBytes, err := ipToBytes(srcIP)
+	if err != nil {
+		return false
+	}
+	dstBytes, err := ipToBytes(dstIP)
+	if err != nil {
+		return false
+	}
+
+	var sum uint32
+
+	// Pseudo-header
+	sum += uint32(srcBytes[0])<<8 | uint32(srcBytes[1])
+	sum += uint32(srcBytes[2])<<8 | uint32(srcBytes[3])
+	sum += uint32(dstBytes[0])<<8 | uint32(dstBytes[1])
+	sum += uint32(dstBytes[2])<<8 | uint32(dstBytes[3])
+	sum += 17 // protocol UDP
+	sum += uint32(len(udpBytes))
+
+	// UDP bytes (header + payload, checksum field included)
+	for i := 0; i < len(udpBytes)-1; i += 2 {
+		sum += uint32(udpBytes[i])<<8 | uint32(udpBytes[i+1])
+	}
+	if len(udpBytes)%2 != 0 {
+		sum += uint32(udpBytes[len(udpBytes)-1]) << 8
+	}
+
+	for sum > 0xFFFF {
+		sum = (sum & 0xFFFF) + (sum >> 16)
+	}
+
+	return ^uint16(sum) == 0
+}

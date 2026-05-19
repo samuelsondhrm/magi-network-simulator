@@ -1,6 +1,7 @@
 package layer3
 
 import (
+	"encoding/binary"
 	"fmt"
 	"magi/core"
 	"magi/event"
@@ -56,12 +57,17 @@ type Host struct {
 	pendingPings    map[uint16]*pendingPing       // key: ICMP ID
 	tracerouteRuns  map[uint16]*tracerouteState    // key: ICMP ID
 
-	// TCP / L4 state
-	tcpSockets        map[uint16]*layer4.TCPSocket // key: local port
+	// TCP / L4 state — dual-map registry
+	tcpListeners      map[uint16]*layer4.TCPSocket   // key: local port (for LISTEN sockets)
+	tcpConnections    map[string]*layer4.TCPSocket   // key: "remoteIP:remotePort:localPort"
 	tcpSocketMu       sync.Mutex
 	nextEphemeralPort uint16
 	httpListener      *layer4.TCPSocket
 	httpStopCh        chan struct{}
+
+	// UDP / L4 state
+	udpHandlers  map[uint16]chan core.IncomingUDP
+	udpHandlerMu sync.Mutex
 }
 
 // NewHost creates a new Host node.
@@ -84,8 +90,10 @@ func NewHost(name, ipCIDR, gateway string, bus *event.Bus) *Host {
 		pingCounter:       1,
 		pendingPings:      make(map[uint16]*pendingPing),
 		tracerouteRuns:    make(map[uint16]*tracerouteState),
-		tcpSockets:        make(map[uint16]*layer4.TCPSocket),
+		tcpListeners:      make(map[uint16]*layer4.TCPSocket),
+		tcpConnections:    make(map[string]*layer4.TCPSocket),
 		nextEphemeralPort: 49152,
+		udpHandlers:       make(map[uint16]chan core.IncomingUDP),
 	}
 }
 
@@ -162,6 +170,20 @@ func (h *Host) HandleCommand(cmd core.Command) {
 			}
 		}
 		cmd.Result <- "[Error] usage: <host> http_server start [file] | <host> http_server stop"
+
+	case "udp_send":
+		if len(cmd.Args) >= 3 {
+			h.doUDPSend(cmd.Args[0], cmd.Args[1], strings.Join(cmd.Args[2:], " "), cmd.Result)
+			return
+		}
+		cmd.Result <- "[Error] usage: <host> udp_send <ip> <port> <message>"
+
+	case "udp_listen":
+		if len(cmd.Args) == 1 {
+			cmd.Result <- h.doUDPListen(cmd.Args[0])
+			return
+		}
+		cmd.Result <- "[Error] usage: <host> udp_listen <port>"
 
 	default:
 		base, _ := h.Node.(*core.NodeBase)
@@ -517,8 +539,14 @@ func (h *Host) handleTCP(ipPkt *IPPacket) {
 		return
 	}
 
+	// Dual-map lookup: try specific established connection first, then listener
+	connKey := fmt.Sprintf("%s:%d:%d", ipPkt.SourceIP, seg.SrcPort, seg.DstPort)
+
 	h.tcpSocketMu.Lock()
-	sock, ok := h.tcpSockets[seg.DstPort]
+	sock, ok := h.tcpConnections[connKey]
+	if !ok {
+		sock, ok = h.tcpListeners[seg.DstPort]
+	}
 	h.tcpSocketMu.Unlock()
 
 	if !ok {
@@ -530,9 +558,45 @@ func (h *Host) handleTCP(ipPkt *IPPacket) {
 }
 
 func (h *Host) handleUDP(ipPkt *IPPacket) {
-	// UDP minimal dispatch for M3 — just log
-	summary := fmt.Sprintf("[%s] Menerima UDP datagram dari %s (protocol=17, belum diimplementasi penuh)", h.GetName(), ipPkt.SourceIP)
+	dg, err := layer4.UDPDatagramFromBytes(ipPkt.Payload)
+	if err != nil {
+		fmt.Printf("[%s] UDP parse error dari %s: %v\n", h.GetName(), ipPkt.SourceIP, err)
+		return
+	}
+
+	// Validate UDP checksum
+	if !layer4.ValidateUDPChecksum(ipPkt.SourceIP, h.IPAddress, ipPkt.Payload) {
+		fmt.Printf("[%s] UDP datagram dari %s:%d di-drop: checksum tidak valid\n", h.GetName(), ipPkt.SourceIP, dg.SrcPort)
+		return
+	}
+
+	summary := fmt.Sprintf("[%s] Menerima UDP datagram dari %s:%d → port %d (%d bytes)",
+		h.GetName(), ipPkt.SourceIP, dg.SrcPort, dg.DstPort, len(dg.Payload))
 	fmt.Println(summary)
+	if h.bus != nil {
+		h.bus.Publish(event.SimEvent{
+			Type:    event.EventPacketSent,
+			From:    ipPkt.SourceIP,
+			To:      h.GetName(),
+			Layer:   4,
+			Summary: summary,
+		})
+	}
+
+	// Dispatch to registered handler
+	h.udpHandlerMu.Lock()
+	ch, ok := h.udpHandlers[dg.DstPort]
+	h.udpHandlerMu.Unlock()
+
+	if ok {
+		select {
+		case ch <- core.IncomingUDP{SrcIP: ipPkt.SourceIP, SrcPort: dg.SrcPort, Data: dg.Payload}:
+		default:
+			fmt.Printf("[%s] UDP handler buffer penuh untuk port %d, datagram di-drop\n", h.GetName(), dg.DstPort)
+		}
+	} else {
+		fmt.Printf("[%s] Tidak ada handler UDP di port %d\n", h.GetName(), dg.DstPort)
+	}
 }
 
 func (h *Host) getTCPSendFn() func(destIP string, segBytes []byte) {
@@ -555,7 +619,7 @@ func (h *Host) allocateEphemeralPort() (uint16, bool) {
 
 	start := h.nextEphemeralPort
 	for {
-		if _, used := h.tcpSockets[start]; !used {
+		if !h.isPortInUseLocked(start) {
 			h.nextEphemeralPort = start + 1
 			if h.nextEphemeralPort > 65535 {
 				h.nextEphemeralPort = 49152
@@ -570,6 +634,21 @@ func (h *Host) allocateEphemeralPort() (uint16, bool) {
 			return 0, false
 		}
 	}
+}
+
+// isPortInUseLocked checks if a port is used by any listener or connection.
+// Caller must hold h.tcpSocketMu.
+func (h *Host) isPortInUseLocked(port uint16) bool {
+	if _, ok := h.tcpListeners[port]; ok {
+		return true
+	}
+	suffix := fmt.Sprintf(":%d", port)
+	for key := range h.tcpConnections {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Host) doTCPConnect(remoteIP, remotePortStr string, result chan string) {
@@ -588,14 +667,16 @@ func (h *Host) doTCPConnect(remoteIP, remotePortStr string, result chan string) 
 
 		sock := layer4.NewTCPSocket(h.IPAddress, localPort, h.bus, h.getTCPSendFn())
 
+		// Register as connection so incoming data routes correctly
+		connKey := fmt.Sprintf("%s:%d:%d", remoteIP, port, localPort)
 		h.tcpSocketMu.Lock()
-		h.tcpSockets[localPort] = sock
+		h.tcpConnections[connKey] = sock
 		h.tcpSocketMu.Unlock()
 
 		err = sock.Connect(remoteIP, uint16(port))
 		if err != nil {
 			h.tcpSocketMu.Lock()
-			delete(h.tcpSockets, localPort)
+			delete(h.tcpConnections, connKey)
 			h.tcpSocketMu.Unlock()
 			result <- fmt.Sprintf("[Error] tcp_connect ke %s:%d gagal: %v", remoteIP, port, err)
 			return
@@ -613,7 +694,7 @@ func (h *Host) startHTTPServer(file string) string {
 		return fmt.Sprintf("[%s] HTTP server sudah berjalan di port 80", h.GetName())
 	}
 
-	if _, used := h.tcpSockets[80]; used {
+	if _, used := h.tcpListeners[80]; used {
 		return fmt.Sprintf("[%s] Port 80 sudah digunakan", h.GetName())
 	}
 
@@ -622,7 +703,16 @@ func (h *Host) startHTTPServer(file string) string {
 		return fmt.Sprintf("[Error] %v", err)
 	}
 
-	h.tcpSockets[80] = sock
+	// Auto-register child connections when 3-way handshake completes
+	sock.OnChildEstablished = func(remoteIP string, remotePort, localPort uint16, child *layer4.TCPSocket) {
+		childKey := fmt.Sprintf("%s:%d:%d", remoteIP, remotePort, localPort)
+		h.tcpSocketMu.Lock()
+		h.tcpConnections[childKey] = child
+		h.tcpSocketMu.Unlock()
+		fmt.Printf("[%s] TCP child connection registered: %s\n", h.GetName(), childKey)
+	}
+
+	h.tcpListeners[80] = sock
 	h.httpListener = sock
 
 	// TODO(M4): spawn accept goroutine for real HTTP request handling
@@ -637,7 +727,7 @@ func (h *Host) stopHTTPServer() string {
 		return fmt.Sprintf("[%s] HTTP server tidak sedang berjalan", h.GetName())
 	}
 
-	delete(h.tcpSockets, 80)
+	delete(h.tcpListeners, 80)
 	h.httpListener = nil
 	return fmt.Sprintf("[%s] HTTP server stopped", h.GetName())
 }
@@ -835,4 +925,163 @@ func (h *Host) arpCacheString() string {
 		sb.WriteString(fmt.Sprintf("  %-17s  %s\n", ip, mac))
 	}
 	return sb.String()
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// UDP send / listen commands
+// ──────────────────────────────────────────────────────────────────────────────
+
+// SendUDP builds a UDP datagram with checksum and sends it as an IP packet.
+func (h *Host) SendUDP(destIP string, srcPort, dstPort uint16, payload []byte) {
+	datagram := &layer4.UDPDatagram{
+		SrcPort: srcPort,
+		DstPort: dstPort,
+		Payload: payload,
+	}
+	// ToBytes sets the Length field
+	dgBytes := datagram.ToBytes()
+
+	// Calculate and embed checksum
+	checksum := layer4.CalculateUDPChecksum(h.IPAddress, destIP, datagram)
+	binary.BigEndian.PutUint16(dgBytes[6:8], checksum)
+
+	ipPkt := &IPPacket{
+		VersionIHL: 0x45,
+		TTL:        64,
+		Protocol:   17, // UDP
+		SourceIP:   h.IPAddress,
+		DestIP:     destIP,
+		Payload:    dgBytes,
+	}
+
+	summary := fmt.Sprintf("[%s] Mengirim UDP datagram ke %s:%d (%d bytes)", h.GetName(), destIP, dstPort, len(payload))
+	fmt.Println(summary)
+	if h.bus != nil {
+		h.bus.Publish(event.SimEvent{
+			Type:    event.EventPacketSent,
+			From:    h.GetName(),
+			To:      destIP,
+			Layer:   4,
+			Summary: summary,
+		})
+	}
+
+	h.SendIP(destIP, ipPkt.ToBytes())
+}
+
+func (h *Host) doUDPSend(destIP, portStr, message string, result chan string) {
+	go func() {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			result <- "[Error] port tidak valid (harus 1-65535)"
+			return
+		}
+
+		// Use a fixed ephemeral source port for CLI-initiated sends
+		var srcPort uint16 = 12345
+		h.SendUDP(destIP, srcPort, uint16(port), []byte(message))
+		result <- fmt.Sprintf("[%s] UDP datagram terkirim ke %s:%d — \"%s\"", h.GetName(), destIP, port, message)
+	}()
+}
+
+func (h *Host) doUDPListen(portStr string) string {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "[Error] port tidak valid (harus 1-65535)"
+	}
+
+	p := uint16(port)
+
+	h.udpHandlerMu.Lock()
+	if _, exists := h.udpHandlers[p]; exists {
+		h.udpHandlerMu.Unlock()
+		return fmt.Sprintf("[%s] Sudah mendengarkan UDP di port %d", h.GetName(), port)
+	}
+
+	ch := make(chan core.IncomingUDP, 64)
+	h.udpHandlers[p] = ch
+	h.udpHandlerMu.Unlock()
+
+	// Spawn a goroutine that reads incoming datagrams and logs them
+	go func() {
+		for msg := range ch {
+			summary := fmt.Sprintf("[%s] UDP port %d ← dari %s:%d: %q",
+				h.GetName(), port, msg.SrcIP, msg.SrcPort, string(msg.Data))
+			fmt.Println(summary)
+			if h.bus != nil {
+				h.bus.Publish(event.SimEvent{
+					Type:    event.EventPacketSent,
+					From:    msg.SrcIP,
+					To:      h.GetName(),
+					Layer:   4,
+					Summary: summary,
+				})
+			}
+		}
+	}()
+
+	return fmt.Sprintf("[%s] Mendengarkan UDP di port %d", h.GetName(), port)
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Exported helpers for MagiSocket (layer7) integration
+// ──────────────────────────────────────────────────────────────────────────────
+
+// GetIPAddress returns the host's IP address.
+func (h *Host) GetIPAddress() string { return h.IPAddress }
+
+// GetBus returns the host's event bus.
+func (h *Host) GetBus() *event.Bus { return h.bus }
+
+// GetTCPSendFn returns the send function used to inject TCP segments into the IP layer.
+func (h *Host) GetTCPSendFn() func(destIP string, segBytes []byte) {
+	return h.getTCPSendFn()
+}
+
+// AllocateEphemeralPort returns an available ephemeral port number.
+func (h *Host) AllocateEphemeralPort() (uint16, bool) {
+	return h.allocateEphemeralPort()
+}
+
+// RegisterTCPListener registers a listener socket on the given port.
+func (h *Host) RegisterTCPListener(port uint16, sock *layer4.TCPSocket) {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+	h.tcpListeners[port] = sock
+}
+
+// UnregisterTCPListener removes a listener socket from the given port.
+func (h *Host) UnregisterTCPListener(port uint16) {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+	delete(h.tcpListeners, port)
+}
+
+// RegisterTCPConnection registers an established TCP connection by 4-tuple key.
+// Key format: "remoteIP:remotePort:localPort".
+func (h *Host) RegisterTCPConnection(key string, sock *layer4.TCPSocket) {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+	h.tcpConnections[key] = sock
+}
+
+// UnregisterTCPConnection removes an established TCP connection.
+func (h *Host) UnregisterTCPConnection(key string) {
+	h.tcpSocketMu.Lock()
+	defer h.tcpSocketMu.Unlock()
+	delete(h.tcpConnections, key)
+}
+
+// RegisterUDPHandler registers a channel to receive UDP datagrams on the given port.
+func (h *Host) RegisterUDPHandler(port uint16, ch chan core.IncomingUDP) {
+	h.udpHandlerMu.Lock()
+	defer h.udpHandlerMu.Unlock()
+	h.udpHandlers[port] = ch
+}
+
+// UnregisterUDPHandler removes the UDP handler for the given port.
+func (h *Host) UnregisterUDPHandler(port uint16) {
+	h.udpHandlerMu.Lock()
+	defer h.udpHandlerMu.Unlock()
+	delete(h.udpHandlers, port)
 }

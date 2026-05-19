@@ -29,3 +29,12 @@ type Packet interface {
 	// transmission over a Link or encapsulation as a higher-layer payload.
 	ToBytes() []byte
 }
+
+// IncomingUDP represents a received UDP datagram that has been dispatched
+// to a handler. Defined in core to avoid circular imports between layer3
+// (host dispatch) and layer7 (MagiSocket consumption).
+type IncomingUDP struct {
+	SrcIP   string
+	SrcPort uint16
+	Data    []byte
+}

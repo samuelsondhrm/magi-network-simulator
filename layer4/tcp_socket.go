@@ -77,6 +77,11 @@ type TCPSocket struct {
 	// parent is set on child sockets; used to push self into parent.acceptQueue.
 	parent *TCPSocket
 
+	// OnChildEstablished is called when a child socket completes the 3-way
+	// handshake. The host sets this on listener sockets to auto-register
+	// child connections in its socket registry.
+	OnChildEstablished func(remoteIP string, remotePort, localPort uint16, child *TCPSocket)
+
 	// Receive buffer for out-of-order segment reassembly
 
 	receiveBuffer map[uint32][]byte
@@ -119,6 +124,27 @@ func (s *TCPSocket) IsEstablished() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state == StateEstablished
+}
+
+// LocalPort returns the local port of this socket.
+func (s *TCPSocket) LocalPort() uint16 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.localPort
+}
+
+// RemoteIP returns the remote IP address of this socket.
+func (s *TCPSocket) RemoteIP() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remoteIP
+}
+
+// RemotePort returns the remote port of this socket.
+func (s *TCPSocket) RemotePort() uint16 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.remotePort
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -411,12 +437,18 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 		key := connKey(s.remoteIP, s.remotePort)
 		s.parent.mu.Lock()
 		delete(s.parent.pendingConns, key)
+		onEstablished := s.parent.OnChildEstablished
 		select {
 		case s.parent.acceptQueue <- s:
 		default:
 			fmt.Printf("[tcp] accept queue full for [%s:%d], dropping\n", s.localIP, s.localPort)
 		}
 		s.parent.mu.Unlock()
+
+		// Notify the host to register the child connection by 4-tuple
+		if onEstablished != nil {
+			onEstablished(s.remoteIP, s.remotePort, s.localPort, s)
+		}
 	}
 }
 
