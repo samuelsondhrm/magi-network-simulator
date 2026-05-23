@@ -35,8 +35,8 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 - [x] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
 - [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
 - [x] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
-- [ ] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-- [ ] **Milestone 5: Fitur Bonus** - Web Dashboard (+8), RIPv2 (+5), Concurrent Engine (+15) — sudah menjadi fondasi arsitektur.
+- [x] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
+- [x] **Milestone 5: Fitur Bonus** - RIPv2 (+5), Concurrent Engine (+15) — sudah menjadi fondasi arsitektur. Web Dashboard (+8) tersedia sebagai visualisasi.
 
 ## Pembagian Tugas
 
@@ -69,3 +69,63 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 | **Miguel Rangga Deardo Sinaga (13524069)**     | `layer4/tcp_socket.go` (buffer + teardown), Receive Buffer reassembly, 4-Way Teardown, Close()            |
 | **Mikhael Benrael Tampubolon (13524009)**      | `layer4/udp.go`, UDP Datagram serialization/deserialization + Pseudo-Header checksum                      |
 | **Nicholas Wise Saragih Sumbayak (13524037)**  | L4 CLI commands (`tcp_connect`, `http_server`), Host TCP socket registry & dispatch, integration testing  |
+
+### Milestone 4
+
+| Anggota                                        | Tugas                                                                                                     |
+| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer7/magi_socket.go`, MagiSocket BSD-style API (Bind, Listen, Accept, Connect, Send, Recv, Close)     |
+| **Mikhael Benrael Tampubolon (13524009)**      | `layer7/http_app.go`, HTTPServer + HTTPClient using MagiSocket TCP                                        |
+| **Muhammad Jordan Ferimeison (13524047)**      | `layer7/dhcp.go`, DHCPMessage binary format + DHCPServer/DHCPClient DORA flow                             |
+| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer7/dns.go`, DNSServer + DNSClient over UDP port 53 with QUERY/REPLY protocol                         |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | `layer7/wire.go`, M4 CLI integration (cmd extension mechanism), M4 end-to-end tests                      |
+
+### Bonus
+
+| Anggota                                        | Tugas                                                                                                     |
+| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | `rip/rip.go` + `rip/rip_engine.go`, RIPv2 implementation: packet format, engine, router integration, CLI |
+
+## Perintah CLI Tersedia
+
+### Host Commands
+```
+<host> ping <ip>                    # ICMP Echo Request
+<host> traceroute <ip>             # Hop-by-hop trace
+<host> tcp_connect <ip> <port>     # TCP 3-way handshake
+<host> http_get <url>              # HTTP GET via MagiSocket
+<host> http_server start [file]    # Start HTTP server on port 80
+<host> http_server stop            # Stop HTTP server
+<host> dns_server start [rec]      # Start DNS server (domain=ip)
+<host> dns_server stop             # Stop DNS server
+<host> dns_resolve <domain>        # Resolve domain via DNS
+<host> dhcp_discover               # DHCP DORA request
+<host> udp_send <ip> <port> <msg>  # Send UDP datagram
+<host> udp_listen <port>           # Listen for UDP
+<host> arp                         # Show ARP cache
+```
+
+### Router Commands
+```
+<router> route                     # Show static routing table
+<router> rip enable                # Enable RIPv2 dynamic routing
+<router> rip disable               # Disable RIPv2
+<router> rip neighbors <ip> ...  # Set RIPv2 neighbors
+<router> rip status                # Show RIPv2 learned routes
+<router> arp                       # Show ARP cache
+```
+
+### Switch Commands
+```
+<switch> mac                       # Show MAC address table
+```
+
+### Topology Commands
+```
+create <host|router|switch> <name> # Create node
+link <device1> <device2>           # Connect devices
+unlink <device1> <device2>         # Disconnect devices
+topology                           # Show topology
+save [filename]                    # Save to JSON
+load [filename]                    # Load from JSON
+```
