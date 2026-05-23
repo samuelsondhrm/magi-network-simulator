@@ -217,7 +217,6 @@ func (s *MagiSocket) Accept() (*MagiSocket, string, error) {
 // (connected UDP mode). Does NOT send any packets.
 func (s *MagiSocket) Connect(ip string, port int) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.closed {
 		return fmt.Errorf("magi_socket: socket is closed")
@@ -258,10 +257,12 @@ func (s *MagiSocket) Connect(ip string, port int) error {
 	// Register in host's connection map BEFORE Connect so incoming SYN-ACK can be dispatched
 	s.host.RegisterTCPConnection(connKey, sock)
 
+	s.mu.Unlock()
 	// Connect blocks until ESTABLISHED or timeout
 	err := sock.Connect(ip, uint16(port))
 	s.mu.Lock()
-
+	defer s.mu.Unlock()
+	
 	if err != nil {
 		s.host.UnregisterTCPConnection(connKey)
 		return fmt.Errorf("magi_socket: connect: %w", err)

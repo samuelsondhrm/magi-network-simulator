@@ -154,23 +154,6 @@ func (h *Host) HandleCommand(cmd core.Command) {
 		}
 		cmd.Result <- "[Error] usage: <host> tcp_connect <ip> <port>"
 
-	case "http_server":
-		if len(cmd.Args) >= 1 {
-			switch cmd.Args[0] {
-			case "start":
-				file := ""
-				if len(cmd.Args) >= 2 {
-					file = cmd.Args[1]
-				}
-				cmd.Result <- h.startHTTPServer(file)
-				return
-			case "stop":
-				cmd.Result <- h.stopHTTPServer()
-				return
-			}
-		}
-		cmd.Result <- "[Error] usage: <host> http_server start [file] | <host> http_server stop"
-
 	case "udp_send":
 		if len(cmd.Args) >= 3 {
 			h.doUDPSend(cmd.Args[0], cmd.Args[1], strings.Join(cmd.Args[2:], " "), cmd.Result)
@@ -686,51 +669,6 @@ func (h *Host) doTCPConnect(remoteIP, remotePortStr string, result chan string) 
 	}()
 }
 
-func (h *Host) startHTTPServer(file string) string {
-	h.tcpSocketMu.Lock()
-	defer h.tcpSocketMu.Unlock()
-
-	if h.httpListener != nil && h.httpListener.GetState() != layer4.StateClosed {
-		return fmt.Sprintf("[%s] HTTP server sudah berjalan di port 80", h.GetName())
-	}
-
-	if _, used := h.tcpListeners[80]; used {
-		return fmt.Sprintf("[%s] Port 80 sudah digunakan", h.GetName())
-	}
-
-	sock := layer4.NewTCPSocket(h.IPAddress, 80, h.bus, h.getTCPSendFn())
-	if err := sock.Listen(); err != nil {
-		return fmt.Sprintf("[Error] %v", err)
-	}
-
-	// Auto-register child connections when 3-way handshake completes
-	sock.OnChildEstablished = func(remoteIP string, remotePort, localPort uint16, child *layer4.TCPSocket) {
-		childKey := fmt.Sprintf("%s:%d:%d", remoteIP, remotePort, localPort)
-		h.tcpSocketMu.Lock()
-		h.tcpConnections[childKey] = child
-		h.tcpSocketMu.Unlock()
-		fmt.Printf("[%s] TCP child connection registered: %s\n", h.GetName(), childKey)
-	}
-
-	h.tcpListeners[80] = sock
-	h.httpListener = sock
-
-	// TODO(M4): spawn accept goroutine for real HTTP request handling
-	return fmt.Sprintf("[%s] HTTP server started on port 80", h.GetName())
-}
-
-func (h *Host) stopHTTPServer() string {
-	h.tcpSocketMu.Lock()
-	defer h.tcpSocketMu.Unlock()
-
-	if h.httpListener == nil {
-		return fmt.Sprintf("[%s] HTTP server tidak sedang berjalan", h.GetName())
-	}
-
-	delete(h.tcpListeners, 80)
-	h.httpListener = nil
-	return fmt.Sprintf("[%s] HTTP server stopped", h.GetName())
-}
 
 // ──────────────────────────────────────────────────────────────────────────────
 // L3 send + ARP integration (unchanged from M1)
