@@ -156,7 +156,7 @@ func (c *HTTPClient) HTTPGet(url string) (string, error) {
 
 	// Jika URL bukan IPv4 (asumsi naive berdasarkan dot notation)
 	if !isIPv4(targetIP) {
-		dnsServerIP := c.host.GetMeta()["DNSServer"]
+		dnsServerIP := c.host.GetMeta()["dns_server"]
 		if dnsServerIP == "" {
 			return "", fmt.Errorf("http_client: no DNS server configured on host to resolve %s", url)
 		}

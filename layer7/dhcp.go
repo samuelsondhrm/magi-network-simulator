@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"magi/core"
+	"sync"
 	"time"
 )
 
@@ -89,10 +90,12 @@ func DHCPMessageFromBytes(data []byte) (*DHCPMessage, error) {
 
 // DHCPServer implements a simple DHCP server over MagiSocket UDP.
 type DHCPServer struct {
-	host   core.Node
-	pool   []string
-	leases map[string]string // MAC -> allocated IP
-	socket *MagiSocket
+	host    core.Node
+	pool    []string
+	leases  map[string]string // MAC -> allocated IP
+	socket  *MagiSocket
+	running bool
+	mu      sync.Mutex
 }
 
 // NewDHCPServer creates a new DHCP Server instance.
@@ -104,8 +107,15 @@ func NewDHCPServer(host core.Node, ipPool []string) *DHCPServer {
 	}
 }
 
-// Start binds UDP port 67 and loops to handle incoming DHCP Discover and Request messages.
+// Start binds UDP port 67 and spawns a goroutine to handle incoming messages.
 func (s *DHCPServer) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.running {
+		return
+	}
+
 	var err error
 	s.socket, err = NewSocket(s.host, AF_INET, SOCK_DGRAM)
 	if err != nil {
@@ -119,11 +129,30 @@ func (s *DHCPServer) Start() {
 		return
 	}
 
+	s.running = true
+	go s.serve()
+}
+
+// Stop shuts down the DHCP server, closing the underlying socket.
+func (s *DHCPServer) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.running {
+		return
+	}
+	s.running = false
+	if s.socket != nil {
+		s.socket.Close()
+	}
+}
+
+func (s *DHCPServer) serve() {
 	for {
 		data, srcIP, srcPort, err := s.socket.RecvFrom(0)
 		if err != nil {
-			fmt.Printf("dhcp_server: socket error: %v\n", err)
-			break
+			// Socket closed — exit gracefully
+			return
 		}
 
 		msg, err := DHCPMessageFromBytes(data)
@@ -134,73 +163,85 @@ func (s *DHCPServer) Start() {
 
 		switch msg.MessageType {
 		case DHCPDiscover:
-			offeredIP := ""
-			if existingIP, ok := s.leases[msg.ClientMAC]; ok {
-				offeredIP = existingIP
-			} else {
-				for _, ip := range s.pool {
-					inUse := false
-					for _, usedIP := range s.leases {
-						if ip == usedIP {
-							inUse = true
-							break
-						}
-					}
-					if !inUse {
-						offeredIP = ip
-						break
-					}
-				}
-			}
-
-			if offeredIP == "" {
-				fmt.Printf("dhcp_server: no IPs available in pool\n")
-				continue
-			}
-
-			serverIP := s.host.GetMeta()["IP"]
-			if serverIP == "" {
-				serverIP = "0.0.0.0"
-			}
-
-			offer := &DHCPMessage{
-				MessageType: DHCPOffer,
-				XID:         msg.XID,
-				ClientMAC:   msg.ClientMAC,
-				OfferedIP:   offeredIP,
-				SubnetMask:  "255.255.255.0", // default assumption for sim
-				Gateway:     serverIP,
-				DNS:         serverIP,
-				LeaseTime:   86400,
-			}
-
-			replyIP := srcIP
-			if replyIP == "0.0.0.0" {
-				replyIP = "255.255.255.255" // Broadcast reply
-			}
-
-			s.socket.SendTo(replyIP, srcPort, offer.ToBytes())
-
+			s.handleDiscover(msg, srcIP, srcPort)
 		case DHCPRequest:
-			s.leases[msg.ClientMAC] = msg.OfferedIP
-			ack := &DHCPMessage{
-				MessageType: DHCPAck,
-				XID:         msg.XID,
-				ClientMAC:   msg.ClientMAC,
-				OfferedIP:   msg.OfferedIP,
-				SubnetMask:  msg.SubnetMask,
-				Gateway:     msg.Gateway,
-				DNS:         msg.DNS,
-				LeaseTime:   msg.LeaseTime,
-			}
-
-			replyIP := srcIP
-			if replyIP == "0.0.0.0" {
-				replyIP = "255.255.255.255"
-			}
-			s.socket.SendTo(replyIP, srcPort, ack.ToBytes())
+			s.handleRequest(msg, srcIP, srcPort)
 		}
 	}
+}
+
+func (s *DHCPServer) handleDiscover(msg *DHCPMessage, srcIP string, srcPort int) {
+	s.mu.Lock()
+	offeredIP := ""
+	if existingIP, ok := s.leases[msg.ClientMAC]; ok {
+		offeredIP = existingIP
+	} else {
+		for _, ip := range s.pool {
+			inUse := false
+			for _, usedIP := range s.leases {
+				if ip == usedIP {
+					inUse = true
+					break
+				}
+			}
+			if !inUse {
+				offeredIP = ip
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if offeredIP == "" {
+		fmt.Printf("dhcp_server: no IPs available in pool\n")
+		return
+	}
+
+	serverIP := s.host.GetMeta()["IP"]
+	if serverIP == "" {
+		serverIP = "0.0.0.0"
+	}
+
+	offer := &DHCPMessage{
+		MessageType: DHCPOffer,
+		XID:         msg.XID,
+		ClientMAC:   msg.ClientMAC,
+		OfferedIP:   offeredIP,
+		SubnetMask:  "255.255.255.0",
+		Gateway:     serverIP,
+		DNS:         serverIP,
+		LeaseTime:   86400,
+	}
+
+	replyIP := srcIP
+	if replyIP == "0.0.0.0" {
+		replyIP = "255.255.255.255"
+	}
+
+	s.socket.SendTo(replyIP, srcPort, offer.ToBytes())
+}
+
+func (s *DHCPServer) handleRequest(msg *DHCPMessage, srcIP string, srcPort int) {
+	s.mu.Lock()
+	s.leases[msg.ClientMAC] = msg.OfferedIP
+	s.mu.Unlock()
+
+	ack := &DHCPMessage{
+		MessageType: DHCPAck,
+		XID:         msg.XID,
+		ClientMAC:   msg.ClientMAC,
+		OfferedIP:   msg.OfferedIP,
+		SubnetMask:  msg.SubnetMask,
+		Gateway:     msg.Gateway,
+		DNS:         msg.DNS,
+		LeaseTime:   msg.LeaseTime,
+	}
+
+	replyIP := srcIP
+	if replyIP == "0.0.0.0" {
+		replyIP = "255.255.255.255"
+	}
+	s.socket.SendTo(replyIP, srcPort, ack.ToBytes())
 }
 
 // DHCPClient implements a simple DHCP client to retrieve an IP address via DORA flow.
