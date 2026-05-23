@@ -1,10 +1,12 @@
 package layer3
 
 import (
+	"encoding/binary"
 	"fmt"
 	"magi/core"
 	"magi/event"
 	"magi/layer2" // Ditambahkan untuk akses L2 Ethernet & ARP Cache
+	"magi/rip"
 	"strings"
 )
 
@@ -20,16 +22,58 @@ type Router struct {
 	RoutingTable []RoutingEntry
 	arpCache     *layer2.ARPCache // Diperlukan untuk Step 5: Resolve next hop MAC
 	bus          *event.Bus
+	ripEngine    *rip.Engine
 }
 
 func NewRouter(name string, bus *event.Bus) *Router {
 	base := core.NewNodeBase(name, core.NodeTypeRouter)
-	return &Router{
+	r := &Router{
 		Node:         base,
 		RoutingTable: []RoutingEntry{},
 		arpCache:     layer2.NewARPCache(), // Inisialisasi thread-safe ARP cache
 		bus:          bus,
 	}
+	r.ripEngine = rip.NewEngine(r, bus)
+	r.ripEngine.SetSendFn(r.sendRIPPacket)
+	return r
+}
+
+// sendRIPPacket is the callback registered with the RIP engine.
+// It encapsulates the raw RIP payload in UDP/IP/Ethernet and transmits.
+func (r *Router) sendRIPPacket(port int, destIP string, ripPayload []byte) {
+	base := r.Node.(*core.NodeBase)
+	iface := base.Interfaces[port]
+	if iface == nil {
+		return
+	}
+
+	// Build UDP datagram: src port 520, dst port 520
+	dg := make([]byte, 8+len(ripPayload))
+	binary.BigEndian.PutUint16(dg[0:2], rip.RIPPort)
+	binary.BigEndian.PutUint16(dg[2:4], rip.RIPPort)
+	binary.BigEndian.PutUint16(dg[4:6], uint16(len(dg)))
+	// checksum = 0 (optional in sim)
+	copy(dg[8:], ripPayload)
+
+	// Build IP packet
+	ipPkt := &IPPacket{
+		VersionIHL: 0x45,
+		TTL:        64,
+		Protocol:   17, // UDP
+		SourceIP:   iface.IPAddress,
+		DestIP:     destIP,
+		Payload:    dg,
+	}
+
+	// Build Ethernet frame and send
+	frame := &layer2.EthernetFrame{
+		DstMAC:    "ff:ff:ff:ff:ff:ff",
+		SrcMAC:    iface.MACAddress,
+		VLANID:    0,
+		EtherType: layer2.EtherTypeIPv4,
+		Payload:   ipPkt.ToBytes(),
+	}
+	iface.Send(frame.ToBytes())
 }
 
 func (r *Router) AddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int) {
@@ -73,12 +117,52 @@ func (r *Router) Run() {
 }
 
 func (r *Router) HandleCommand(cmd core.Command) {
-	if cmd.Action == "route" {
+	switch cmd.Action {
+	case "route":
 		cmd.Result <- r.routeTableString()
+		return
+	case "rip":
+		cmd.Result <- r.handleRIPCommand(cmd.Args)
 		return
 	}
 	base := r.Node.(*core.NodeBase)
 	base.HandleCommand(cmd)
+}
+
+func (r *Router) handleRIPCommand(args []string) string {
+	if len(args) == 0 {
+		return "[Error] usage: <router> rip enable | disable | neighbors <ip1> [ip2] ... | status"
+	}
+	switch args[0] {
+	case "enable":
+		r.ripEngine.Enable()
+		return fmt.Sprintf("[%s] RIPv2 enabled", r.GetName())
+	case "disable":
+		r.ripEngine.Disable()
+		return fmt.Sprintf("[%s] RIPv2 disabled", r.GetName())
+	case "neighbors":
+		if len(args) < 2 {
+			return "[Error] usage: <router> rip neighbors <ip1> [ip2] ..."
+		}
+		// Set neighbors on all interfaces for simplicity
+		neighbors := make(map[int][]string)
+		for _, ip := range args[1:] {
+			// For simplicity, broadcast to all interfaces
+			for port := range r.Base().Interfaces {
+				neighbors[port] = append(neighbors[port], ip)
+			}
+		}
+		r.ripEngine.SetNeighbors(neighbors)
+		return fmt.Sprintf("[%s] RIPv2 neighbors set: %v", r.GetName(), args[1:])
+	case "status":
+		return fmt.Sprintf("[%s] RIPv2: %s, %d learned routes\n%s",
+			r.GetName(),
+			map[bool]string{true: "enabled", false: "disabled"}[r.ripEngine.IsEnabled()],
+			r.ripEngine.RouteCount(),
+			r.ripEngine.String())
+	default:
+		return "[Error] usage: <router> rip enable | disable | neighbors <ip1> [ip2] ... | status"
+	}
 }
 
 // HandleReceive processes an incoming frame.
@@ -304,12 +388,17 @@ func (r *Router) sendEthernet(iface *core.Interface, dstMAC string, etherType ui
 }
 
 // handleLocalPacket processes packets destined for one of the router's own IPs.
-// Currently handles ICMP Echo Request (ping to router) → sends Echo Reply.
+// Handles ICMP Echo Request (ping to router) and RIPv2 UDP packets on port 520.
 func (r *Router) handleLocalPacket(iface *core.Interface, pkt *IPPacket) {
-	if pkt.Protocol != 1 { // Not ICMP
-		return
+	switch pkt.Protocol {
+	case 1: // ICMP
+		r.handleLocalICMP(iface, pkt)
+	case 17: // UDP
+		r.handleLocalUDP(iface, pkt)
 	}
+}
 
+func (r *Router) handleLocalICMP(iface *core.Interface, pkt *IPPacket) {
 	icmpMsg, err := ICMPMessageFromBytes(pkt.Payload)
 	if err != nil {
 		return
@@ -362,6 +451,30 @@ func (r *Router) handleLocalPacket(iface *core.Interface, pkt *IPPacket) {
 			r.sendARPRequest(outIface, nextHop)
 		}
 	}
+}
+
+func (r *Router) handleLocalUDP(iface *core.Interface, pkt *IPPacket) {
+	// Parse UDP header (first 8 bytes)
+	if len(pkt.Payload) < 8 {
+		return
+	}
+	srcPort := uint16(pkt.Payload[0])<<8 | uint16(pkt.Payload[1])
+	dstPort := uint16(pkt.Payload[2])<<8 | uint16(pkt.Payload[3])
+	udpLen := uint16(pkt.Payload[4])<<8 | uint16(pkt.Payload[5])
+
+	if dstPort != rip.RIPPort {
+		return // Not a RIP packet
+	}
+
+	payload := pkt.Payload[8:udpLen]
+	ripPkt, err := rip.PacketFromBytes(payload)
+	if err != nil {
+		fmt.Printf("[%s] RIP parse error from %s:%d: %v\n", r.GetName(), pkt.SourceIP, srcPort, err)
+		return
+	}
+
+	// Process the RIP packet
+	r.ripEngine.HandlePacket(ripPkt, pkt.SourceIP, iface.Port)
 }
 
 // findRoute performs Longest Prefix Match against the routing table.

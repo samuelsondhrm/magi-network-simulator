@@ -275,7 +275,7 @@ func validateNodeCommand(node core.Node, verb string, args []string) error {
 		"dns_server": true, "dns_resolve": true,
 		"udp_send": true, "udp_listen": true,
 	}
-	routerOnly := map[string]bool{"route": true}
+	routerOnly := map[string]bool{"route": true, "rip": true}
 	switchOnly := map[string]bool{"mac": true}
 	hostRouter := map[string]bool{"arp": true}
 
@@ -388,6 +388,10 @@ Magi System — Available Commands
 
   Inspection:
     <router> route                   Show router's routing table
+    <router> rip enable              Enable RIPv2 dynamic routing
+    <router> rip disable             Disable RIPv2
+    <router> rip neighbors <ip> ...  Set RIPv2 neighbors
+    <router> rip status              Show RIPv2 status and learned routes
     <switch> mac                     Show switch's MAC address table
     <host|router> arp                Show ARP cache
 

@@ -27,6 +27,9 @@ const (
 	EventTCPAck    = "TCP_ACK"
 	EventTCPFin    = "TCP_FIN"
 
+	// Routing
+	EventRIPUpdate = "RIP_UPDATE"
+
 	// Layer 7 — Application
 	EventDHCPDiscover = "DHCP_DISCOVER"
 	EventDNSQuery     = "DNS_QUERY"
