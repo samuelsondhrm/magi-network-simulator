@@ -5,6 +5,7 @@ import (
 	"magi/core"
 	"magi/layer2"
 	"magi/layer3"
+	"magi/layer7"
 	"magi/utils"
 	"strconv"
 	"strings"
@@ -40,6 +41,10 @@ func handleCreate(parts []string, sim *core.Simulator) {
 	}
 
 	sim.AddNode(node)
+	// Wire M4 application-layer commands for hosts
+	if h, ok := node.(*layer3.Host); ok {
+		layer7.RegisterHostCommands(h)
+	}
 	// Launch the node's concurrent goroutine immediately.
 	go node.Run()
 	fmt.Printf("[OK] Created %s '%s'\n", typStr, name)
@@ -216,7 +221,12 @@ func handleLoad(parts []string, sim *core.Simulator) {
 		fmt.Printf("[Error] %v\n", err)
 		return
 	}
-	// Spawn goroutines for any newly loaded nodes.
+	// Wire M4 commands for loaded hosts, then spawn goroutines.
+	for _, n := range sim.AllNodes() {
+		if h, ok := n.(*layer3.Host); ok {
+			layer7.RegisterHostCommands(h)
+		}
+	}
 	for _, n := range sim.AllNodes() {
 		go n.Run() // safe to call multiple times — NodeBase.Run uses StopChan
 	}
@@ -262,6 +272,7 @@ func validateNodeCommand(node core.Node, verb string, args []string) error {
 	hostOnly := map[string]bool{
 		"ping": true, "traceroute": true, "tcp_connect": true,
 		"http_get": true, "http_server": true, "dhcp_discover": true,
+		"dns_server": true, "dns_resolve": true,
 		"udp_send": true, "udp_listen": true,
 	}
 	routerOnly := map[string]bool{"route": true}
@@ -324,6 +335,14 @@ func validateHostCommand(verb string, args []string) error {
 		if len(args) != 0 {
 			return fmt.Errorf("usage: <host> dhcp_discover (no extra arguments)")
 		}
+	case "dns_server":
+		if len(args) == 0 || (args[0] != "start" && args[0] != "stop") {
+			return fmt.Errorf("usage: <host> dns_server start [domain=ip ...] | <host> dns_server stop")
+		}
+	case "dns_resolve":
+		if len(args) != 1 {
+			return fmt.Errorf("usage: <host> dns_resolve <domain>")
+		}
 	case "udp_send":
 		if len(args) < 3 {
 			return fmt.Errorf("usage: <host> udp_send <ip> <port> <msg...>")
@@ -360,6 +379,9 @@ Magi System — Available Commands
     <host> http_get <url>            Fetch a web page (L7)
     <host> http_server start [file]  Start a simple HTTP server
     <host> http_server stop          Stop the HTTP server
+    <host> dns_server start [rec]  Start a DNS server (records: domain=ip)
+    <host> dns_server stop           Stop the DNS server
+    <host> dns_resolve <domain>      Resolve a domain via DNS
     <host> dhcp_discover             Request IP allocation from DHCP server
     <host> udp_send <ip> <port> <msg> Send a UDP datagram
     <host> udp_listen <port>         Listen for incoming UDP datagrams
