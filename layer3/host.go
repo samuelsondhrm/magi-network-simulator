@@ -68,6 +68,10 @@ type Host struct {
 	// UDP / L4 state
 	udpHandlers  map[uint16]chan core.IncomingUDP
 	udpHandlerMu sync.Mutex
+
+	// Command extensions (registered by layer7 to avoid import cycles)
+	cmdExtMu      sync.RWMutex
+	cmdExtensions map[string]func(core.Command)
 }
 
 // NewHost creates a new Host node.
@@ -167,11 +171,30 @@ func (h *Host) HandleCommand(cmd core.Command) {
 			return
 		}
 		cmd.Result <- "[Error] usage: <host> udp_listen <port>"
-
-	default:
-		base, _ := h.Node.(*core.NodeBase)
-		base.HandleCommand(cmd)
 	}
+
+	// Check command extensions registered by external packages (e.g. layer7)
+	h.cmdExtMu.RLock()
+	if handler, ok := h.cmdExtensions[cmd.Action]; ok {
+		h.cmdExtMu.RUnlock()
+		handler(cmd)
+		return
+	}
+	h.cmdExtMu.RUnlock()
+
+	base, _ := h.Node.(*core.NodeBase)
+	base.HandleCommand(cmd)
+}
+
+// RegisterCommandHandler allows external packages to register CLI command handlers
+// without creating an import cycle. The handler runs in the Host's goroutine.
+func (h *Host) RegisterCommandHandler(action string, handler func(core.Command)) {
+	h.cmdExtMu.Lock()
+	defer h.cmdExtMu.Unlock()
+	if h.cmdExtensions == nil {
+		h.cmdExtensions = make(map[string]func(core.Command))
+	}
+	h.cmdExtensions[action] = handler
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
