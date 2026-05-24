@@ -15,6 +15,7 @@ type RouterInterface interface {
 	GetName() string
 	Base() *core.NodeBase
 	AddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int)
+	RemoveRoute(destNetwork string, prefixLen int)
 }
 
 // UDPSendFn is called by the engine to send a UDP datagram containing a
@@ -270,9 +271,8 @@ func (e *Engine) addRouterRoute(dest string, pfxLen int, nextHop string, outIf i
 }
 
 func (e *Engine) updateRouterRoute(dest string, pfxLen int, nextHop string, outIf int) {
-	// Router doesn't support updating routes directly, so we remove and re-add
-	// For simplicity in the sim, AddRoute appends. We'll need a way to update.
-	// For now, just add (the router uses longest prefix match and picks the best)
+	// Remove the old route entry first to avoid duplicates, then add the updated one
+	e.router.RemoveRoute(dest, pfxLen)
 	e.router.AddRoute(dest, pfxLen, nextHop, outIf)
 }
 
