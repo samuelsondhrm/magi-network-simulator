@@ -248,11 +248,41 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 			})
 
 		case core.NodeTypeRouter:
+			// Cast node to *layer3.Router to access routing table and interfaces
+			router, ok := node.(*layer3.Router)
+			if !ok {
+				return fmt.Errorf("topology: node '%s' is marked as router but cannot cast to *layer3.Router", node.GetName())
+			}
+
+			// Build interface configs from router's interfaces
+			var ifaceConfigs []RouterIfaceConfig
+			base := router.Base()
+			for port, iface := range base.Interfaces {
+				if iface.IPAddress != "" && iface.SubnetMask != "" {
+					// Convert subnet mask to prefix length
+					pfxLen := maskToPrefixLen(iface.SubnetMask)
+					cidr := fmt.Sprintf("%s/%d", iface.IPAddress, pfxLen)
+					ifaceConfigs = append(ifaceConfigs, RouterIfaceConfig{
+						Port:      port,
+						IPAddress: cidr,
+					})
+				}
+			}
+
+			// Build routing table configs from router's routing table
+			var routeConfigs []RoutingEntryConfig
+			for _, entry := range router.RoutingTable {
+				routeConfigs = append(routeConfigs, RoutingEntryConfig{
+					Destination: entry.DestNetwork,
+					NextHop:     entry.NextHopIP,
+					Interface:   entry.OutInterface,
+				})
+			}
+
 			tf.Routers = append(tf.Routers, RouterConfig{
-				Name: node.GetName(),
-				// TODO:
-				// Interfaces and routing table: Mikhael/Miguel will populate these
-				// once RouterNode has those fields accessible.
+				Name:         node.GetName(),
+				Interfaces:   ifaceConfigs,
+				RoutingTable: routeConfigs,
 			})
 		}
 	}
@@ -300,6 +330,31 @@ func parsePrefixLen(cidr string) int {
 		return 0
 	}
 	return pfxLen
+}
+
+// maskToPrefixLen converts a subnet mask like "255.255.255.0" to prefix length (e.g., 24)
+func maskToPrefixLen(mask string) int {
+	parts := strings.Split(mask, ".")
+	if len(parts) != 4 {
+		return 0
+	}
+	var count int
+	for _, p := range parts {
+		val, err := strconv.Atoi(p)
+		if err != nil {
+			return 0
+		}
+		// Count bits set in this octet
+		for i := 7; i >= 0; i-- {
+			if (val>>i)&1 == 1 {
+				count++
+			} else {
+				// Once we hit a 0, all remaining bits should be 0
+				return count
+			}
+		}
+	}
+	return count
 }
 
 // networkFromCIDR computes the network address from a CIDR interface address.
