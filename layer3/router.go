@@ -205,14 +205,6 @@ func (r *Router) HandleReceive(iface *core.Interface, data []byte) {
 
 // ForwardPacket memproses IP Packet sesuai kaidah OSI Layer 3
 func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
-	// Step 0: Check if packet is destined for one of our own IPs
-	if localIface, isLocal := r.isLocalIP(pkt.DestIP); isLocal {
-		r.handleLocalPacket(localIface, pkt)
-		return
-	}
-
-	// Step 1: Validasi checksum
-	// Serialize header with checksum field intact, then verify
 	headerBytes := pkt.ToBytes()[:20]
 	// The standard check: sum all 16-bit words including checksum → result should be 0xFFFF
 	// Alternative: zero checksum in copy, recalculate, compare
@@ -226,6 +218,17 @@ func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
 		fmt.Printf("[%s] Packet dropped: invalid checksum (got 0x%04x, want 0x%04x)\n", r.GetName(), origChecksum, calculatedChecksum)
 		return
 	}
+	
+	_, isLocal := r.isLocalIP(pkt.DestIP)
+	isBroadcast := pkt.DestIP == "255.255.255.255" || pkt.DestIP == "224.0.0.9" // 224.0.0.9 adalah standar RIPv2
+
+	if isLocal || isBroadcast {
+		r.handleLocalPacket(inIface, pkt)
+		return
+	}
+
+	// Step 1: Validasi checksum
+	// Serialize header with checksum field intact, then verify
 
 	// Step 2: Kurangi TTL dan periksa
 	if pkt.TTL <= 1 {

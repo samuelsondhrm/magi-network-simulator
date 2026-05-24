@@ -153,3 +153,14 @@ func formatIPv4(b []byte) string {
 	}
 	return fmt.Sprintf("%d.%d.%d.%d", b[0], b[1], b[2], b[3])
 }
+
+func (c *ARPCache) GetTable() map[string]string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	
+	tableCopy := make(map[string]string)
+	for ip, mac := range c.table {
+		tableCopy[ip] = mac
+	}
+	return tableCopy
+}

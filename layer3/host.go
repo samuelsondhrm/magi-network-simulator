@@ -47,8 +47,7 @@ type Host struct {
 	IPAddress      string
 	SubnetMask     string
 	DefaultGateway string
-	ARPCache       map[string]string   // IP -> MAC
-	pendingQueue   map[string][][]byte // IP -> pending L3 bytes
+	arpCache *layer2.ARPCache
 	bus            *event.Bus
 
 	// Ping / traceroute state
@@ -88,8 +87,7 @@ func NewHost(name, ipCIDR, gateway string, bus *event.Bus) *Host {
 		IPAddress:         ip,
 		SubnetMask:        mask,
 		DefaultGateway:    gateway,
-		ARPCache:          make(map[string]string),
-		pendingQueue:      make(map[string][][]byte),
+		arpCache: layer2.NewARPCache(),
 		bus:               bus,
 		pingCounter:       1,
 		pendingPings:      make(map[uint16]*pendingPing),
@@ -458,7 +456,6 @@ func (h *Host) handleEchoReply(ipPkt *IPPacket, icmpMsg *ICMPMessage) {
 
 func (h *Host) handleEchoRequest(ipPkt *IPPacket, icmpMsg *ICMPMessage) {
 	summary := fmt.Sprintf("[%s] Menerima ICMP Echo Request dari %s, membalas Echo Reply", h.GetName(), ipPkt.SourceIP)
-	fmt.Println(summary)
 	if h.bus != nil {
 		h.bus.Publish(event.SimEvent{
 			Type:    event.EventICMPReply,
@@ -699,6 +696,10 @@ func (h *Host) doTCPConnect(remoteIP, remotePortStr string, result chan string) 
 
 // SendIP is the entry point for sending L3 packets.
 func (h *Host) SendIP(destIP string, l3Bytes []byte) {
+	if destIP == "255.255.255.255" || destIP == "0.0.0.0" {
+		h.sendEthernet("ff:ff:ff:ff:ff:ff", layer2.EtherTypeIPv4, l3Bytes)
+		return
+	}
 	nextHopIP := destIP
 
 	if !sameSubnet(h.IPAddress, destIP, h.SubnetMask) {
@@ -709,11 +710,11 @@ func (h *Host) SendIP(destIP string, l3Bytes []byte) {
 		}
 	}
 
-	mac, found := h.ARPCache[nextHopIP]
+	mac, found := h.arpCache.Lookup(nextHopIP)
 	if found {
 		h.sendEthernet(mac, layer2.EtherTypeIPv4, l3Bytes)
 	} else {
-		h.pendingQueue[nextHopIP] = append(h.pendingQueue[nextHopIP], l3Bytes)
+		h.arpCache.Enqueue(nextHopIP, l3Bytes)
 
 		if h.bus != nil {
 			summary := fmt.Sprintf("[%s] Memulai ARP Request untuk %s...", h.GetName(), nextHopIP)
@@ -731,7 +732,7 @@ func (h *Host) SendIP(destIP string, l3Bytes []byte) {
 }
 
 func (h *Host) handleARPReply(arp *layer2.ARPMessage) {
-	h.ARPCache[arp.SenderIP] = arp.SenderMAC
+	h.arpCache.Store(arp.SenderIP, arp.SenderMAC)
 
 	summary := fmt.Sprintf("[%s] ARP Reply diterima. MAC untuk %s adalah %s", h.GetName(), arp.SenderIP, arp.SenderMAC)
 	fmt.Println(summary)
@@ -746,9 +747,9 @@ func (h *Host) handleARPReply(arp *layer2.ARPMessage) {
 	}
 
 	// Flush pending queue — packets that were waiting for this ARP resolution
-	packets, exists := h.pendingQueue[arp.SenderIP]
-	if !exists {
-		return
+	packets := h.arpCache.Flush(arp.SenderIP)
+	if len(packets) == 0 {
+		return 
 	}
 	flushSummary := fmt.Sprintf("[%s] Mengirim %d paket tertunda ke %s (MAC: %s)",
 		h.GetName(), len(packets), arp.SenderIP, arp.SenderMAC)
@@ -756,12 +757,11 @@ func (h *Host) handleARPReply(arp *layer2.ARPMessage) {
 	for _, payload := range packets {
 		h.sendEthernet(arp.SenderMAC, layer2.EtherTypeIPv4, payload)
 	}
-	delete(h.pendingQueue, arp.SenderIP)
 }
 
 func (h *Host) handleARPRequest(iface *core.Interface, arp *layer2.ARPMessage) {
-	h.ARPCache[arp.SenderIP] = arp.SenderMAC // Cache opportunistically
-	if arp.TargetIP == h.IPAddress {
+		h.arpCache.Store(arp.SenderIP, arp.SenderMAC)	
+		if arp.TargetIP == h.IPAddress {
 		summary := fmt.Sprintf("[%s] Menerima ARP Request dari %s, membalas dengan ARP Reply (MAC: %s)",
 			h.GetName(), arp.SenderIP, iface.MACAddress)
 		fmt.Println(summary)
@@ -875,16 +875,21 @@ func parseIPToUint32(ip string) uint32 {
 
 // arpCacheString formats the host's ARP cache for CLI display.
 func (h *Host) arpCacheString() string {
-	if len(h.ARPCache) == 0 {
+	table := h.arpCache.GetTable()
+
+	if len(table) == 0 {
 		return fmt.Sprintf("[%s] ARP Cache kosong", h.GetName())
 	}
+	
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("[%s] ARP Cache:\n", h.GetName()))
 	sb.WriteString("  IP Address        MAC Address\n")
 	sb.WriteString("  ---------------   -----------------\n")
-	for ip, mac := range h.ARPCache {
+	
+	for ip, mac := range table {
 		sb.WriteString(fmt.Sprintf("  %-17s  %s\n", ip, mac))
 	}
+	
 	return sb.String()
 }
 
