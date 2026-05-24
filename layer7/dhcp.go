@@ -7,6 +7,7 @@ import (
 	"magi/core"
 	"sync"
 	"time"
+	"strings"
 )
 
 // DHCP Message Types
@@ -197,7 +198,10 @@ func (s *DHCPServer) handleDiscover(msg *DHCPMessage, srcIP string, srcPort int)
 		return
 	}
 
-	serverIP := s.host.GetMeta()["IP"]
+	serverIP := s.host.GetMeta()["ip_address"]
+	if idx := strings.Index(serverIP, "/"); idx != -1 {
+		serverIP = serverIP[:idx]
+	}
 	if serverIP == "" {
 		serverIP = "0.0.0.0"
 	}
@@ -270,7 +274,10 @@ func (c *DHCPClient) Discover() (string, error) {
 
 	mac := c.host.GetMeta()["MAC"]
 	if mac == "" {
-		mac = "00:11:22:33:44:55" // fallback dummy MAC
+		var b [6]byte
+		rand.Read(b[:])
+		b[0] = (b[0] | 2) & 0xfe
+		mac = fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
 	}
 
 	var xidBytes [4]byte

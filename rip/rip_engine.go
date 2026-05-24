@@ -15,6 +15,8 @@ type RouterInterface interface {
 	GetName() string
 	Base() *core.NodeBase
 	AddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int)
+	UpdateOrAddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int)
+	RemoveRoute(destNetwork string, prefixLen int)
 }
 
 // UDPSendFn is called by the engine to send a UDP datagram containing a
@@ -273,7 +275,7 @@ func (e *Engine) updateRouterRoute(dest string, pfxLen int, nextHop string, outI
 	// Router doesn't support updating routes directly, so we remove and re-add
 	// For simplicity in the sim, AddRoute appends. We'll need a way to update.
 	// For now, just add (the router uses longest prefix match and picks the best)
-	e.router.AddRoute(dest, pfxLen, nextHop, outIf)
+	e.router.UpdateOrAddRoute(dest, pfxLen, nextHop, outIf)
 }
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
@@ -288,6 +290,7 @@ func (e *Engine) CleanupExpired() {
 		if r.isGarbage {
 			if now.Sub(r.LastUpdate) > DefaultGarbageTimer*time.Second {
 				delete(e.routes, key)
+				e.router.RemoveRoute(r.DestNetwork, r.PrefixLen)
 				e.publishEvent(fmt.Sprintf("removed expired route %s", key))
 			}
 		} else if now.Sub(r.LastUpdate) > DefaultTimeoutTimer*time.Second {

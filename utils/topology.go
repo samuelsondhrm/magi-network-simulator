@@ -248,11 +248,42 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 			})
 
 		case core.NodeTypeRouter:
+			// Casting interface ke struct konkrit layer3.Router
+			routerNode, ok := node.(*layer3.Router)
+			if !ok {
+				continue
+			}
+
+			// 1. Ekstrak Interfaces
+			var ifaces []RouterIfaceConfig
+			for port, iface := range routerNode.Base().Interfaces {
+				if iface.IPAddress != "" {
+					// Asumsikan router menggunakan subnet /24 jika tidak didefinisikan secara eksplisit
+					ipAddr := iface.IPAddress
+					if !strings.Contains(ipAddr, "/") {
+						ipAddr += "/24"
+					}
+					ifaces = append(ifaces, RouterIfaceConfig{
+						Port:      port,
+						IPAddress: ipAddr,
+					})
+				}
+			}
+
+			// 2. Ekstrak Routing Table
+			var routes []RoutingEntryConfig
+			for _, rt := range routerNode.RoutingTable {
+				routes = append(routes, RoutingEntryConfig{
+					Destination: rt.DestNetwork,
+					NextHop:     rt.NextHopIP,
+					Interface:   rt.OutInterface,
+				})
+			}
+
 			tf.Routers = append(tf.Routers, RouterConfig{
-				Name: node.GetName(),
-				// TODO:
-				// Interfaces and routing table: Mikhael/Miguel will populate these
-				// once RouterNode has those fields accessible.
+				Name:         node.GetName(),
+				Interfaces:   ifaces,
+				RoutingTable: routes,
 			})
 		}
 	}
