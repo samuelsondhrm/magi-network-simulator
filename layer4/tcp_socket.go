@@ -427,6 +427,11 @@ func (s *TCPSocket) handleListen(srcIP string, seg *TCPSegment) {
 func (s *TCPSocket) handleSynSent(seg *TCPSegment) {
 	// RST → connection refused
 	if seg.HasFlag(TCPFlagRST) {
+		// Cancel SYN retransmission timer
+		if seg, exists := s.unackedSegments[s.seqNum-1]; exists && seg.timer != nil {
+			seg.timer.Stop()
+		}
+		delete(s.unackedSegments, s.seqNum-1)
 		s.setState(StateClosed)
 		if s.connectedCh != nil {
 			s.connectedCh <- fmt.Errorf("tcp connect: connection refused (RST from %s:%d)", s.remoteIP, s.remotePort)
@@ -443,14 +448,28 @@ func (s *TCPSocket) handleSynSent(seg *TCPSegment) {
 		return
 	}
 
+	// Get the SYN segment to measure RTT
+	synsSeq := s.seqNum - 1
+	if synSeg, exists := s.unackedSegments[synsSeq]; exists {
+		// Measure RTT and update RTO
+		rtt := time.Since(synSeg.sendTime)
+		s.updateRTO(rtt)
+
+		// Cancel SYN retransmission timer
+		if synSeg.timer != nil {
+			synSeg.timer.Stop()
+		}
+		delete(s.unackedSegments, synsSeq)
+	}
+
 	s.ackNum = seg.SeqNum + 1 // SYN-ACK consumes 1 seq num
 	s.nextExpected = s.ackNum // first data byte expected
 	s.sendSegmentLocked(TCPFlagACK, nil)
 	s.setState(StateEstablished)
 
 	s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
-		"[%s:%d] ← [%s:%d] SYN-ACK received, ACK sent — ESTABLISHED",
-		s.localIP, s.localPort, s.remoteIP, s.remotePort))
+		"[%s:%d] ← [%s:%d] SYN-ACK received, ACK sent — ESTABLISHED (RTT: %v, RTO: %v)",
+		s.localIP, s.localPort, s.remoteIP, s.remotePort, s.srtt, s.rto))
 
 	if s.connectedCh != nil {
 		s.connectedCh <- nil
@@ -495,6 +514,11 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 
 // handleEstablished: ESTABLISHED — normal data transfer or passive close.
 func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
+	// Process ACK first (even if there are other flags)
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	// Process payload first (even if FIN is also set)
 	if len(seg.Payload) > 0 {
 		s.reassembleLocked(seg)
@@ -510,6 +534,51 @@ func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
 			"[%s:%d] ← [%s:%d] FIN received — CLOSE_WAIT (call Close() to finish)",
 			s.localIP, s.localPort, s.remoteIP, s.remotePort))
 		return
+	}
+}
+
+// handleAck processes an ACK, updating the send buffer and RTO.
+// Caller must hold s.mu.
+func (s *TCPSocket) handleAck(ackNum uint32) {
+	// Calculate RTT for the oldest unacked segment that's being ACKed
+	var rtt time.Duration
+	var rttMeasured bool
+
+	// Find and remove all segments that are fully acknowledged
+	for seqNum, seg := range s.unackedSegments {
+		segEnd := seg.seqNum + uint32(len(seg.data))
+		if seg.flags&TCPFlagSYN != 0 {
+			segEnd++
+		}
+		if seg.flags&TCPFlagFIN != 0 {
+			segEnd++
+		}
+
+		// If this segment is fully ACKed
+		if segEnd <= ackNum {
+			// Measure RTT from the first segment being ACKed (oldest)
+			if !rttMeasured && seg.rtxCount == 0 {
+				rtt = time.Since(seg.sendTime)
+				rttMeasured = true
+			}
+
+			// Cancel timer and remove from send buffer
+			s.cancelRetransmissionTimer(seqNum)
+			delete(s.unackedSegments, seqNum)
+		}
+	}
+
+	// Update RTO if we measured a valid RTT
+	if rttMeasured && rtt > 0 {
+		s.updateRTO(rtt)
+		s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
+			"[%s:%d] RTT measured: %v, updated RTO: %v",
+			s.localIP, s.localPort, rtt, s.rto))
+	}
+
+	// Update sndUna to the ACK number
+	if ackNum > s.sndUna {
+		s.sndUna = ackNum
 	}
 }
 
