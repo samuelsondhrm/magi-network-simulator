@@ -1,0 +1,100 @@
+const PacketAnimator = {
+    layer: null,
+
+    init(stage) {
+        this.layer = new Konva.Layer();
+        stage.add(this.layer);
+        this.layer.moveToTop();
+    },
+
+    animatePacket(eventData) {
+        const { from, to, type } = eventData;
+
+        const sourceNode = TopologyRenderer.nodes[from];
+        const destNode = TopologyRenderer.nodes[to];
+
+        if (!sourceNode || !destNode) {
+            return;
+        }
+
+        let color;
+        switch (type) {
+            case 'ARP':
+                color = '#ff4757';
+                break;
+            case 'ICMP':
+                color = '#ffd93d';
+                break;
+            case 'TCP':
+            case 'SYN':
+            case 'ACK':
+            case 'FIN':
+            case 'RETRANSMIT':
+                color = '#4a9eff';
+                break;
+            case 'UDP':
+                color = '#00d9a5';
+                break;
+            case 'HTTP':
+                color = '#a855f7';
+                break;
+            case 'RIP':
+                color = '#ff8c42';
+                break;
+            default:
+                color = '#ffffff';
+        }
+
+        const packet = new Konva.Circle({
+            radius: 6,
+            fill: color,
+            shadowColor: color,
+            shadowBlur: 15,
+            shadowOpacity: 0.8,
+        });
+
+        const startX = sourceNode.x();
+        const startY = sourceNode.y();
+        const endX = destNode.x();
+        const endY = destNode.y();
+
+        packet.x(startX);
+        packet.y(startY);
+        this.layer.add(packet);
+
+        const duration = 1000;
+        const startTime = Date.now();
+
+        const anim = new Konva.Animation((frame) => {
+            const elapsed = Date.now() - startTime;
+            const progress = Math.min(elapsed / duration, 1);
+            const x = startX + (endX - startX) * progress;
+            const y = startY + (endY - startY) * progress;
+            packet.x(x);
+            packet.y(y);
+            if (progress >= 1) {
+                anim.stop();
+                packet.destroy();
+            }
+        }, this.layer);
+        anim.start();
+    },
+
+    flashNode(nodeName, color) {
+        const node = TopologyRenderer.nodes[nodeName];
+        if (!node) {
+            return;
+        }
+
+        const circle = node.findOne('Circle') || node.findOne('Rect') || node;
+        const originalFill = circle.fill();
+
+        circle.fill(color);
+        this.layer.batchDraw();
+
+        setTimeout(() => {
+            circle.fill(originalFill);
+            this.layer.batchDraw();
+        }, 300);
+    }
+};

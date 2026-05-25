@@ -1,0 +1,431 @@
+const ui = {
+    currentTool: 'select',
+    linkSource: null,
+    events: [],
+
+    init() {
+        TopologyRenderer.init('stage');
+        PacketAnimator.init(TopologyRenderer.stage);
+
+        api.getTopology().then(topology => this.loadTopology(topology)).catch(err => {
+            console.error('[UI] Failed to load initial topology:', err);
+        });
+
+        WSClient.connect();
+
+        this.setupToolbar();
+        this.setupSidebarTabs();
+        this.setupStageInteractions();
+
+        this.statusInterval = setInterval(() => this.updateStatusBar(), 5000);
+
+        window.addEventListener('click', () => {
+            this.hideContextMenu();
+        });
+    },
+
+    loadTopology(topology) {
+        const nodes = topology.nodes || (Array.isArray(topology) ? topology : []);
+        const links = topology.links || [];
+
+        // Clear existing
+        Object.keys(TopologyRenderer.links).forEach(key => TopologyRenderer.removeLink(key));
+        Object.keys(TopologyRenderer.nodes).forEach(name => TopologyRenderer.removeNode(name));
+
+        // Add nodes
+        nodes.forEach(node => TopologyRenderer.addNode(node));
+
+        // Add links
+        links.forEach(link => TopologyRenderer.addLink(link));
+
+        // Update sidebar
+        this.updateNodeList(nodes);
+        this.updateLinkList(links);
+
+        // Update status bar counts
+        document.getElementById('node-count').textContent = nodes.length;
+        document.getElementById('link-count').textContent = links.length;
+    },
+
+    setupToolbar() {
+        const toolbar = document.getElementById('toolbar');
+        if (!toolbar) return;
+
+        toolbar.addEventListener('click', (e) => {
+            const btn = e.target.closest('.tool-btn');
+            if (!btn) return;
+
+            const tool = btn.dataset.tool;
+            const action = btn.dataset.action;
+
+            if (tool) {
+                this.setTool(tool);
+            } else if (action) {
+                switch (action) {
+                    case 'add-host':
+                    case 'add-router':
+                    case 'add-switch':
+                        this.addNode(action.replace('add-', ''));
+                        break;
+                    case 'zoom-in':
+                        TopologyRenderer.zoomIn();
+                        break;
+                    case 'zoom-out':
+                        TopologyRenderer.zoomOut();
+                        break;
+                    case 'fit-view':
+                        TopologyRenderer.zoomReset();
+                        break;
+                    case 'save':
+                        window.open(`${api.baseUrl}/api/topology`, '_blank');
+                        break;
+                }
+            }
+        });
+    },
+
+    setTool(tool) {
+        this.currentTool = tool;
+        this.linkSource = null;
+
+        document.querySelectorAll('.tool-btn[data-tool]').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.tool === tool);
+        });
+    },
+
+    addNode(type) {
+        const name = prompt(`Enter ${type} name:`);
+        if (!name) return;
+
+        api.createNode(type, name).catch(err => {
+            console.error('[UI] Failed to create node:', err);
+            alert('Failed to create node: ' + err.message);
+        });
+    },
+
+    setupSidebarTabs() {
+        const tabs = document.querySelectorAll('.sidebar-tab');
+        tabs.forEach(tab => {
+            tab.addEventListener('click', () => {
+                tabs.forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+
+                const panelId = tab.dataset.panel;
+                document.querySelectorAll('.sidebar-panel').forEach(panel => {
+                    panel.classList.toggle('active', panel.id === `panel-${panelId}`);
+                });
+            });
+        });
+    },
+
+    setupStageInteractions() {
+        TopologyRenderer.stage.on('click', (e) => {
+            if (e.target === TopologyRenderer.stage) {
+                TopologyRenderer.deselectNode();
+                this.clearProperties();
+            }
+        });
+    },
+
+    updateNodeList(nodes) {
+        const list = document.getElementById('node-list');
+        if (!list) return;
+        list.innerHTML = '';
+
+        nodes.forEach(node => {
+            let icon;
+            switch (node.type) {
+                case 'host':
+                    icon = '💻';
+                    break;
+                case 'router':
+                    icon = '🔄';
+                    break;
+                case 'switch':
+                    icon = '🔀';
+                    break;
+                default:
+                    icon = '❓';
+            }
+
+            const item = document.createElement('div');
+            item.className = 'node-item';
+            item.innerHTML = `<span class="node-icon">${icon}</span><span class="node-name">${node.name}</span><span class="node-type">${node.type}</span>`;
+            item.addEventListener('click', () => {
+                TopologyRenderer.selectNode(node.name);
+            });
+
+            list.appendChild(item);
+        });
+    },
+
+    updateLinkList(links) {
+        const list = document.getElementById('link-list');
+        if (!list) return;
+        list.innerHTML = '';
+
+        links.forEach(link => {
+            const item = document.createElement('div');
+            item.className = 'link-item';
+            item.textContent = `${link.nodeA} ↔ ${link.nodeB}`;
+            item.addEventListener('click', () => {
+                // Optional: highlight link
+            });
+            list.appendChild(item);
+        });
+    },
+
+    addEvent(event) {
+        const log = document.getElementById('event-log');
+        if (!log) return;
+
+        const time = new Date().toLocaleTimeString();
+        const summary = event.summary || event.message || JSON.stringify(event);
+        const layer = event.layer || 'unknown';
+
+        const layerColors = {
+            physical: '#4a9eff',
+            datalink: '#00d9a5',
+            network: '#ffd93d',
+            transport: '#ff8c42',
+            application: '#a855f7',
+            unknown: '#888888',
+        };
+
+        const color = layerColors[layer.toLowerCase()] || layerColors.unknown;
+
+        const item = document.createElement('div');
+        item.className = 'event-item';
+        item.style.borderLeft = `3px solid ${color}`;
+        item.innerHTML = `<span class="event-time">${time}</span> <span class="event-summary">${summary}</span>`;
+
+        log.prepend(item);
+        this.events.push(item);
+
+        if (this.events.length > 100) {
+            const old = this.events.shift();
+            if (old && old.parentNode) {
+                old.parentNode.removeChild(old);
+            }
+        }
+    },
+
+    updateProperties(nodeData) {
+        const content = document.getElementById('properties-content');
+        if (!content || !nodeData) return;
+
+        let html = `
+            <div class="prop-section">
+                <div class="prop-label">Name</div>
+                <div class="prop-value">${nodeData.name}</div>
+            </div>
+            <div class="prop-section">
+                <div class="prop-label">Type</div>
+                <div class="prop-value">${nodeData.type}</div>
+            </div>
+        `;
+
+        if (nodeData.type === 'host') {
+            html += `
+                <div class="prop-section">
+                    <div class="prop-label">IP Address</div>
+                    <div class="prop-value">${nodeData.ip || 'N/A'}</div>
+                </div>
+                <div class="prop-section">
+                    <div class="prop-label">Gateway</div>
+                    <div class="prop-value">${nodeData.gateway || 'N/A'}</div>
+                </div>
+            `;
+        } else if (nodeData.type === 'router') {
+            html += `<div class="prop-section"><div class="prop-label">Interfaces</div>`;
+            if (nodeData.interfaces && nodeData.interfaces.length > 0) {
+                html += `<table class="prop-table"><thead><tr><th>Name</th><th>IP</th><th>Netmask</th></tr></thead><tbody>`;
+                nodeData.interfaces.forEach(iface => {
+                    html += `<tr><td>${iface.name || ''}</td><td>${iface.ip || ''}</td><td>${iface.netmask || ''}</td></tr>`;
+                });
+                html += `</tbody></table>`;
+            } else {
+                html += `<div class="prop-value">No interfaces</div>`;
+            }
+            html += `</div>`;
+
+            html += `<div class="prop-section"><div class="prop-label">Routes</div>`;
+            if (nodeData.routes && nodeData.routes.length > 0) {
+                html += `<table class="prop-table"><thead><tr><th>Destination</th><th>Gateway</th><th>Interface</th></tr></thead><tbody>`;
+                nodeData.routes.forEach(route => {
+                    html += `<tr><td>${route.destination || ''}</td><td>${route.gateway || ''}</td><td>${route.interface || ''}</td></tr>`;
+                });
+                html += `</tbody></table>`;
+            } else {
+                html += `<div class="prop-value">No routes</div>`;
+            }
+            html += `</div>`;
+        }
+
+        html += `
+            <div class="prop-actions">
+                <button class="action-btn" data-action="ping" data-name="${nodeData.name}">Ping</button>
+                <button class="action-btn" data-action="routes" data-name="${nodeData.name}">Show Routes</button>
+            </div>
+        `;
+
+        content.innerHTML = html;
+
+        content.querySelectorAll('.action-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const action = btn.dataset.action;
+                const name = btn.dataset.name;
+                if (action === 'ping') {
+                    this.pingNode(name);
+                } else if (action === 'routes') {
+                    this.showRoutes(name);
+                }
+            });
+        });
+    },
+
+    clearProperties() {
+        const content = document.getElementById('properties-content');
+        if (!content) return;
+        content.innerHTML = `
+            <div class="empty-state">
+                <div class="empty-state-icon">⊘</div>
+                Select a node or link to view properties
+            </div>
+        `;
+    },
+
+    showContextMenu(e, type, data) {
+        const menu = document.getElementById('context-menu');
+        if (!menu) return;
+
+        menu.innerHTML = '';
+
+        if (type === 'node') {
+            menu.innerHTML = `
+                <div class="context-menu-item" data-action="ping" data-name="${data.name}">Ping</div>
+                <div class="context-menu-item" data-action="configure" data-name="${data.name}">Configure</div>
+                <div class="context-menu-separator"></div>
+                <div class="context-menu-item" data-action="delete" data-name="${data.name}">Delete</div>
+            `;
+        } else if (type === 'link') {
+            const [epA, epB] = data.key.split('|');
+            menu.innerHTML = `
+                <div class="context-menu-item" data-action="configure-delay" data-epa="${epA}" data-epb="${epB}">Configure Delay</div>
+                <div class="context-menu-separator"></div>
+                <div class="context-menu-item" data-action="delete-link" data-epa="${epA}" data-epb="${epB}">Delete</div>
+            `;
+        }
+
+        menu.style.display = 'block';
+        menu.style.left = `${e.clientX || e.x || 0}px`;
+        menu.style.top = `${e.clientY || e.y || 0}px`;
+
+        menu.querySelectorAll('.context-menu-item').forEach(item => {
+            item.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                const action = item.dataset.action;
+                const name = item.dataset.name;
+                const epA = item.dataset.epa;
+                const epB = item.dataset.epb;
+
+                switch (action) {
+                    case 'ping':
+                        this.pingNode(name);
+                        break;
+                    case 'configure':
+                        alert('Configure not implemented');
+                        break;
+                    case 'delete':
+                        this.deleteNode(name);
+                        break;
+                    case 'configure-delay':
+                        alert('Configure delay not implemented');
+                        break;
+                    case 'delete-link':
+                        this.removeLink(epA, epB);
+                        break;
+                }
+
+                this.hideContextMenu();
+            });
+        });
+    },
+
+    showNodeMenu(name, x, y) {
+        this.showContextMenu({ clientX: x, clientY: y }, 'node', { name });
+    },
+
+    showLinkMenu(key, x, y) {
+        this.showContextMenu({ clientX: x, clientY: y }, 'link', { key });
+    },
+
+    hideContextMenu() {
+        const menu = document.getElementById('context-menu');
+        if (menu) menu.style.display = 'none';
+    },
+
+    pingNode(name) {
+        const target = prompt('Enter target IP:');
+        if (!target) return;
+
+        api.sendCommand(name, `ping ${target}`).then(result => {
+            alert(result.output || JSON.stringify(result));
+        }).catch(err => {
+            console.error('[UI] Ping failed:', err);
+            alert('Ping failed: ' + err.message);
+        });
+    },
+
+    showRoutes(name) {
+        api.sendCommand(name, 'route').then(result => {
+            alert(result.output || JSON.stringify(result));
+        }).catch(err => {
+            console.error('[UI] Show routes failed:', err);
+            alert('Show routes failed: ' + err.message);
+        });
+    },
+
+    deleteNode(name) {
+        if (!confirm(`Delete node "${name}"?`)) return;
+
+        api.deleteNode(name).catch(err => {
+            console.error('[UI] Failed to delete node:', err);
+            alert('Failed to delete node: ' + err.message);
+        });
+    },
+
+    removeLink(epA, epB) {
+        if (!confirm(`Remove link between "${epA}" and "${epB}"?`)) return;
+
+        api.removeLink(epA, epB).catch(err => {
+            console.error('[UI] Failed to remove link:', err);
+            alert('Failed to remove link: ' + err.message);
+        });
+    },
+
+    updateConnectionStatus(connected) {
+        const indicator = document.getElementById('ws-indicator');
+        const status = document.getElementById('ws-status');
+        if (!indicator || !status) return;
+
+        const isConnected = connected === true || connected === 'connected';
+        indicator.className = `status-indicator ${isConnected ? 'connected' : 'disconnected'}`;
+        status.textContent = isConnected ? 'Connected' : 'Disconnected';
+    },
+
+    updateStatusBar() {
+        api.getTopology().then(topology => {
+            const nodes = topology.nodes || (Array.isArray(topology) ? topology : []);
+            const links = topology.links || [];
+            document.getElementById('node-count').textContent = nodes.length;
+            document.getElementById('link-count').textContent = links.length;
+        }).catch(err => {
+            console.error('[UI] Failed to update status bar:', err);
+        });
+    },
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    ui.init();
+});
