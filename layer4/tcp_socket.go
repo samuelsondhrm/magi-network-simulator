@@ -32,6 +32,17 @@ const (
 // MSL is the Maximum Segment Lifetime for TIME_WAIT (shortened for simulation).
 const MSL = 5 * time.Second
 
+// UnackedSegment tracks a sent segment awaiting acknowledgment
+type UnackedSegment struct {
+	seqNum   uint32        // Starting sequence number
+	data     []byte        // Payload data (nil for SYN/FIN-only)
+	flags    uint8         // TCP flags
+	sendTime time.Time     // When segment was first sent
+	rtxCount int           // Number of retransmissions so far
+	timer    *time.Timer   // Retransmission timer
+	rto      time.Duration // Current RTO for this segment
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // TCPSocket struct
 // ──────────────────────────────────────────────────────────────────────────────
@@ -87,6 +98,23 @@ type TCPSocket struct {
 	receiveBuffer map[uint32][]byte
 	nextExpected  uint32
 	readyChan     chan []byte
+
+	// Send buffer for unacknowledged segments (retransmission support)
+	unackedSegments map[uint32]*UnackedSegment // key: sequence number
+	sndUna          uint32                     // oldest unacknowledged sequence number
+	sndNxt          uint32                     // next sequence number to send
+
+	// RTO calculation (RFC 6298)
+	srtt   time.Duration // smoothed round-trip time
+	rttvar time.Duration // round-trip time variation
+	rto    time.Duration // current retransmission timeout
+
+	// Retransmission limits
+	maxRetransmissions int           // max retry attempts (default: 5)
+	minRTO             time.Duration // minimum RTO (default: 200ms)
+	maxRTO             time.Duration // maximum RTO (default: 60s)
+
+	rtxAbortCh chan error // channel to signal retransmission abort
 }
 
 // NewTCPSocket creates a new TCPSocket in CLOSED state.
@@ -105,6 +133,19 @@ func NewTCPSocket(
 		pendingConns:  make(map[string]*TCPSocket),
 		receiveBuffer: make(map[uint32][]byte),
 		readyChan:     make(chan []byte, 64),
+		// Send buffer initialization
+		unackedSegments: make(map[uint32]*UnackedSegment),
+		sndUna:          0,
+		sndNxt:          0,
+		// RTO initialization (RFC 6298: initial RTO = 1s)
+		srtt:   0,
+		rttvar: 0,
+		rto:    1 * time.Second,
+		// Retransmission limits
+		maxRetransmissions: 5,
+		minRTO:             200 * time.Millisecond,
+		maxRTO:             60 * time.Second,
+		rtxAbortCh:         make(chan error, 1),
 	}
 }
 
