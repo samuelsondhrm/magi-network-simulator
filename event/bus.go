@@ -26,6 +26,8 @@ const (
 	EventTCPSynAck = "TCP_SYN_ACK"
 	EventTCPAck    = "TCP_ACK"
 	EventTCPFin    = "TCP_FIN"
+	EventTCPRtx    = "TCP_RETRANSMIT"
+	EventTCPError  = "TCP_ERROR"
 
 	// Routing
 	EventRIPUpdate = "RIP_UPDATE"

@@ -791,6 +791,150 @@ func max(a, b time.Duration) time.Duration {
 	return b
 }
 
+// startRetransmissionTimer starts the retransmission timer for a segment.
+// This should be called after sending a segment.
+// Caller must hold s.mu.
+func (s *TCPSocket) startRetransmissionTimer(seqNum uint32) {
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists {
+		return
+	}
+
+	// Cancel any existing timer
+	if seg.timer != nil {
+		seg.timer.Stop()
+	}
+
+	// Start new timer with current RTO
+	rto := s.getCurrentRTO()
+	seg.rto = rto
+	seg.timer = time.AfterFunc(rto, func() {
+		s.handleRetransmissionTimeout(seqNum)
+	})
+}
+
+// cancelRetransmissionTimer cancels the timer for a segment.
+// Caller must hold s.mu.
+func (s *TCPSocket) cancelRetransmissionTimer(seqNum uint32) {
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists || seg.timer == nil {
+		return
+	}
+	seg.timer.Stop()
+	seg.timer = nil
+}
+
+// handleRetransmissionTimeout processes a retransmission timeout.
+// This runs in its own goroutine (from time.AfterFunc).
+func (s *TCPSocket) handleRetransmissionTimeout(seqNum uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Check if segment still exists and needs retransmission
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists {
+		return // Segment was already ACKed
+	}
+
+	// Check if state allows retransmission
+	if s.state != StateEstablished && s.state != StateSynSent &&
+		s.state != StateSynRcvd && s.state != StateFinWait1 {
+		return // Don't retransmit in closing states
+	}
+
+	// Check max retransmissions
+	seg.rtxCount++
+	if seg.rtxCount > s.maxRetransmissions {
+		s.abortConnection(fmt.Errorf("max retransmissions exceeded for segment seq=%d", seqNum))
+		return
+	}
+
+	// Exponential backoff: double the RTO for this segment
+	seg.rto *= 2
+	if seg.rto > s.maxRTO {
+		seg.rto = s.maxRTO
+	}
+
+	// Retransmit the segment
+	s.publishEventLocked(event.EventTCPRtx, fmt.Sprintf(
+		"[%s:%d] Retransmitting segment seq=%d (attempt %d/%d, RTO=%v)",
+		s.localIP, s.localPort, seqNum, seg.rtxCount, s.maxRetransmissions, seg.rto))
+
+	s.retransmitSegment(seg)
+
+	// Restart timer with doubled RTO
+	seg.timer = time.AfterFunc(seg.rto, func() {
+		s.handleRetransmissionTimeout(seqNum)
+	})
+}
+
+// retransmitSegment sends a segment again without modifying sequence numbers.
+// Caller must hold s.mu.
+func (s *TCPSocket) retransmitSegment(seg *UnackedSegment) {
+	if s.sendIPFn == nil {
+		return
+	}
+
+	tcpSeg := &TCPSegment{
+		SrcPort: s.localPort,
+		DstPort: s.remotePort,
+		SeqNum:  seg.seqNum,
+		AckNum:  s.ackNum,
+		Flags:   seg.flags,
+		Window:  65535,
+		Payload: seg.data,
+	}
+
+	segBytes := tcpSeg.ToBytes()
+	checksum := CalculateTCPChecksum(s.localIP, s.remoteIP, segBytes)
+	binary.BigEndian.PutUint16(segBytes[16:18], checksum)
+
+	s.sendIPFn(s.remoteIP, segBytes)
+}
+
+// abortConnection sends RST and closes the connection due to retransmission failure.
+// Caller must hold s.mu.
+func (s *TCPSocket) abortConnection(err error) {
+	s.publishEventLocked(event.EventTCPError, fmt.Sprintf(
+		"[%s:%d] Connection aborted: %v",
+		s.localIP, s.localPort, err))
+
+	// Send RST
+	s.sendSegmentLocked(TCPFlagRST, nil)
+
+	// Clear all pending retransmissions
+	for seqNum, seg := range s.unackedSegments {
+		if seg.timer != nil {
+			seg.timer.Stop()
+		}
+		delete(s.unackedSegments, seqNum)
+	}
+
+	oldState := s.state
+	s.setState(StateClosed)
+
+	// Signal error to waiting goroutines
+	if oldState == StateSynSent && s.connectedCh != nil {
+		select {
+		case s.connectedCh <- err:
+		default:
+		}
+	}
+
+	if (oldState == StateFinWait1 || oldState == StateLastAck) && s.closedCh != nil {
+		select {
+		case s.closedCh <- err:
+		default:
+		}
+	}
+
+	// Signal via rtxAbortCh
+	select {
+	case s.rtxAbortCh <- err:
+	default:
+	}
+}
+
 // generateISN produces a random 32-bit Initial Sequence Number using crypto/rand.
 func generateISN() uint32 {
 	b := make([]byte, 4)
