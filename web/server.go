@@ -40,10 +40,15 @@ func Start(sim *core.Simulator, bus *event.Bus, addr string) {
 	// 1. Endpoint untuk koneksi WebSocket dari dashboard Wise
 	http.HandleFunc("/ws", s.handleWS)
 
-	// 2. Melayani file statis (HTML/JS/CSS) dari folder web/static
+	// 2. HTTP REST API untuk manajemen topologi dan perintah CLI
+	ts := NewTopologyState("web/static/topology_positions.json")
+	api := NewAPIServer(sim, bus, ts)
+	api.RegisterRoutes()
+
+	// 3. Melayani file statis (HTML/JS/CSS) dari folder web/static
 	http.Handle("/", http.FileServer(http.Dir("web/static")))
 
-	// 3. Jalankan loop pengiriman data (broadcast) di background
+	// 4. Jalankan loop pengiriman data (broadcast) di background
 	go s.broadcastLoop()
 
 	fmt.Printf("[Web] Dashboard server listening on http://localhost%s\n", addr)
