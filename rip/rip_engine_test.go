@@ -64,16 +64,6 @@ func (m *mockRouter) UpdateOrAddRoute(destNetwork string, prefixLen int, nextHop
 	}
 }
 
-func (m *mockRouter) RemoveRoute(destNetwork string, prefixLen int) {
-	// Simulasi penghapusan untuk mock
-	var newRoutes []string
-	for _, r := range m.routes {
-		if r != destNetwork {
-			newRoutes = append(newRoutes, r)
-		}
-	}
-	m.routes = newRoutes
-}
 // ──────────────────────────────────────────────────────────────────────────────
 // Engine tests
 // ──────────────────────────────────────────────────────────────────────────────

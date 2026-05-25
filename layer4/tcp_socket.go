@@ -397,19 +397,32 @@ func (s *TCPSocket) handleListen(srcIP string, seg *TCPSegment) {
 	}
 
 	child := &TCPSocket{
-		state:         StateSynRcvd,
-		localIP:       s.localIP,
-		localPort:     s.localPort,
-		remoteIP:      srcIP,
-		remotePort:    seg.SrcPort,
-		seqNum:        generateISN(),
-		ackNum:        seg.SeqNum + 1, // SYN consumes 1 seq num
-		bus:           s.bus,
-		sendIPFn:      s.sendIPFn,
-		pendingConns:  make(map[string]*TCPSocket),
-		receiveBuffer: make(map[uint32][]byte),
-		readyChan:     make(chan []byte, 64),
-		parent:        s,
+		state:              StateSynRcvd,
+		localIP:            s.localIP,
+		localPort:          s.localPort,
+		remoteIP:           srcIP,
+		remotePort:         seg.SrcPort,
+		seqNum:             generateISN(),
+		ackNum:             seg.SeqNum + 1, // SYN consumes 1 seq num
+		bus:                s.bus,
+		sendIPFn:           s.sendIPFn,
+		pendingConns:       make(map[string]*TCPSocket),
+		receiveBuffer:      make(map[uint32][]byte),
+		readyChan:          make(chan []byte, 64),
+		parent:             s,
+		// Send buffer initialization
+		unackedSegments:    make(map[uint32]*UnackedSegment),
+		sndUna:             0,
+		sndNxt:             0,
+		// RTO initialization
+		srtt:               0,
+		rttvar:             0,
+		rto:                1 * time.Second,
+		// Retransmission limits
+		maxRetransmissions: 5,
+		minRTO:             200 * time.Millisecond,
+		maxRTO:             60 * time.Second,
+		rtxAbortCh:         make(chan error, 1),
 	}
 
 	key := connKey(srcIP, seg.SrcPort)
