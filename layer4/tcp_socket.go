@@ -740,6 +740,57 @@ func connKey(remoteIP string, remotePort uint16) string {
 	return fmt.Sprintf("%s:%d", remoteIP, remotePort)
 }
 
+// updateRTO updates the retransmission timeout based on RTT measurement.
+// Implements RFC 6298 algorithm.
+// Caller must hold s.mu.
+func (s *TCPSocket) updateRTO(rtt time.Duration) {
+	if s.srtt == 0 {
+		// First RTT measurement
+		s.srtt = rtt
+		s.rttvar = rtt / 2
+	} else {
+		// Subsequent measurements
+		s.rttvar = (3*s.rttvar + abs(s.srtt-rtt)) / 4
+		s.srtt = (7*s.srtt + rtt) / 8
+	}
+	
+	// RTO = SRTT + max(G, K*RTTVAR) where K = 4, G = clock granularity (1ms)
+	s.rto = s.srtt + max(1*time.Millisecond, 4*s.rttvar)
+	
+	// Clamp to min/max bounds
+	if s.rto < s.minRTO {
+		s.rto = s.minRTO
+	}
+	if s.rto > s.maxRTO {
+		s.rto = s.maxRTO
+	}
+}
+
+// getCurrentRTO returns the current RTO value.
+// Caller must hold s.mu.
+func (s *TCPSocket) getCurrentRTO() time.Duration {
+	if s.rto == 0 {
+		return 1 * time.Second // initial RTO
+	}
+	return s.rto
+}
+
+// abs returns the absolute value of a duration.
+func abs(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// max returns the maximum of two durations.
+func max(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 // generateISN produces a random 32-bit Initial Sequence Number using crypto/rand.
 func generateISN() uint32 {
 	b := make([]byte, 4)
