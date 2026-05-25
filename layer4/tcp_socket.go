@@ -584,6 +584,11 @@ func (s *TCPSocket) handleAck(ackNum uint32) {
 
 // handleFinWait1: FIN_WAIT_1 — we sent FIN, waiting for ACK (and possibly FIN).
 func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
+	// Process ACK for our FIN first
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	// Simultaneous close: remote sends FIN before we get ACK for ours
 	if seg.HasFlag(TCPFlagFIN) && !seg.HasFlag(TCPFlagACK) {
 		s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
@@ -616,6 +621,11 @@ func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
 
 // handleFinWait2: FIN_WAIT_2 — waiting for remote's FIN.
 func (s *TCPSocket) handleFinWait2(seg *TCPSegment) {
+	// Process any ACKs
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	if !seg.HasFlag(TCPFlagFIN) {
 		return
 	}
@@ -632,6 +642,11 @@ func (s *TCPSocket) handleFinWait2(seg *TCPSegment) {
 
 // handleLastAck: LAST_ACK — we sent FIN (from CLOSE_WAIT), waiting for final ACK.
 func (s *TCPSocket) handleLastAck(seg *TCPSegment) {
+	// Process the final ACK
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	if !seg.HasFlag(TCPFlagACK) {
 		return
 	}
