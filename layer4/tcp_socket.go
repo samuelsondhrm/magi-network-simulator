@@ -657,15 +657,56 @@ func (s *TCPSocket) sendSegment(flags uint8, payload []byte) error {
 }
 
 // sendSegmentLocked builds and sends a TCP segment. Caller must hold s.mu.
+// Also tracks the segment in the send buffer for retransmission.
 func (s *TCPSocket) sendSegmentLocked(flags uint8, payload []byte) error {
 	if s.sendIPFn == nil {
 		return fmt.Errorf("tcp: sendIPFn not set")
 	}
 
+	// Calculate segment length for sequence number advancement
+	segLen := uint32(len(payload))
+	if flags&TCPFlagSYN != 0 {
+		segLen++
+	}
+	if flags&TCPFlagFIN != 0 {
+		segLen++
+	}
+
+	// Don't track pure ACKs (no payload, not SYN, not FIN) in send buffer
+	// They don't need retransmission
+	shouldTrack := segLen > 0 || (flags&TCPFlagSYN != 0) || (flags&TCPFlagFIN != 0)
+
+	currentSeq := s.seqNum
+
+	if shouldTrack {
+		// Store in send buffer for potential retransmission
+		// Make a copy of payload to avoid external modifications
+		var payloadCopy []byte
+		if len(payload) > 0 {
+			payloadCopy = make([]byte, len(payload))
+			copy(payloadCopy, payload)
+		}
+
+		s.unackedSegments[currentSeq] = &UnackedSegment{
+			seqNum:   currentSeq,
+			data:     payloadCopy,
+			flags:    flags,
+			sendTime: time.Now(),
+			rtxCount: 0,
+			rto:      s.getCurrentRTO(),
+		}
+
+		// Update sndNxt to track next sequence number
+		s.sndNxt = currentSeq + segLen
+
+		// Start retransmission timer
+		s.startRetransmissionTimer(currentSeq)
+	}
+
 	seg := &TCPSegment{
 		SrcPort: s.localPort,
 		DstPort: s.remotePort,
-		SeqNum:  s.seqNum,
+		SeqNum:  currentSeq,
 		AckNum:  s.ackNum,
 		Flags:   flags,
 		Window:  65535,
