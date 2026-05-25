@@ -28,6 +28,27 @@ func (m *mockRouter) Base() *core.NodeBase { return m.base }
 func (m *mockRouter) AddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int) {
 	m.routes = append(m.routes, destNetwork)
 }
+func (m *mockRouter) RemoveRoute(destNetwork string, prefixLen int) {
+	// Filter out the route being removed
+	filtered := make([]string, 0, len(m.routes))
+	for _, r := range m.routes {
+		if r != destNetwork {
+			filtered = append(filtered, r)
+		}
+	}
+	m.routes = filtered
+}
+
+// CountRoute returns how many times a route appears in the routing table
+func (m *mockRouter) CountRoute(destNetwork string) int {
+	count := 0
+	for _, r := range m.routes {
+		if r == destNetwork {
+			count++
+		}
+	}
+	return count
+}
 
 func (m *mockRouter) UpdateOrAddRoute(destNetwork string, prefixLen int, nextHop string, outInterface int) {
 	// Untuk keperluan testing (mock), kita cukup mensimulasikan penambahan
@@ -486,5 +507,60 @@ func TestEngine_SendFullUpdate(t *testing.T) {
 	}
 	if len(pkt.Entries) == 0 {
 		t.Fatal("update should contain entries")
+	}
+}
+
+// TestEngine_UpdateRoute_NoDuplicates verifies that route updates don't create
+// duplicate entries in the router's routing table (BUG 5 fix)
+func TestEngine_UpdateRoute_NoDuplicates(t *testing.T) {
+	bus := event.NewBus()
+	r := newMockRouter("R1")
+	e := NewEngine(r, bus)
+	e.Enable()
+	defer e.Disable()
+
+	// First advertisement: metric 5
+	pkt1 := &Packet{
+		Command: CmdResponse,
+		Version: RIPVersion,
+		Entries: []Entry{
+			{AddrFamily: AFIIPv4, IPAddress: "10.0.0.0", SubnetMask: "255.0.0.0", Metric: 5},
+		},
+	}
+	e.HandlePacket(pkt1, "192.168.1.2", 1)
+
+	// Verify route was added once
+	if r.CountRoute("10.0.0.0/8") != 1 {
+		t.Fatalf("expected 1 route entry, got %d", r.CountRoute("10.0.0.0/8"))
+	}
+
+	// Second advertisement: metric 2 (better) - should UPDATE, not add duplicate
+	pkt2 := &Packet{
+		Command: CmdResponse,
+		Version: RIPVersion,
+		Entries: []Entry{
+			{AddrFamily: AFIIPv4, IPAddress: "10.0.0.0", SubnetMask: "255.0.0.0", Metric: 2},
+		},
+	}
+	e.HandlePacket(pkt2, "192.168.1.3", 1)
+
+	// Verify route is still only present once (no duplicates)
+	if r.CountRoute("10.0.0.0/8") != 1 {
+		t.Fatalf("expected 1 route entry after update, got %d (BUG: duplicate routes created)", r.CountRoute("10.0.0.0/8"))
+	}
+
+	// Third advertisement: same neighbor, higher metric - should update
+	pkt3 := &Packet{
+		Command: CmdResponse,
+		Version: RIPVersion,
+		Entries: []Entry{
+			{AddrFamily: AFIIPv4, IPAddress: "10.0.0.0", SubnetMask: "255.0.0.0", Metric: 4},
+		},
+	}
+	e.HandlePacket(pkt3, "192.168.1.3", 1)
+
+	// Verify still no duplicates
+	if r.CountRoute("10.0.0.0/8") != 1 {
+		t.Fatalf("expected 1 route entry after second update, got %d (BUG: duplicate routes created)", r.CountRoute("10.0.0.0/8"))
 	}
 }

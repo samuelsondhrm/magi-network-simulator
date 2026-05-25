@@ -85,6 +85,18 @@ func (r *Router) AddRoute(destNetwork string, prefixLen int, nextHop string, out
 	})
 }
 
+// RemoveRoute removes all routes matching the given destination network and prefix length.
+// This is used by RIP to remove stale routes before updating.
+func (r *Router) RemoveRoute(destNetwork string, prefixLen int) {
+	filtered := make([]RoutingEntry, 0, len(r.RoutingTable))
+	for _, entry := range r.RoutingTable {
+		if entry.DestNetwork != destNetwork || entry.PrefixLen != prefixLen {
+			filtered = append(filtered, entry)
+		}
+	}
+	r.RoutingTable = filtered
+}
+
 // Base returns the underlying NodeBase for topology and CLI integration.
 func (r *Router) Base() *core.NodeBase {
 	return r.Node.(*core.NodeBase)

@@ -62,33 +62,34 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 
 ### Milestone 3
 
-| Anggota                                        | Tugas                                                                                                     |
-| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer4/tcp.go`, TCP Segment serialization/deserialization + Pseudo-Header checksum                       |
-| **Muhammad Jordan Ferimeison (13524047)**      | `layer4/tcp_socket.go` (state machine), TCP State Machine: 3-Way Handshake, FIN handling, TIME_WAIT       |
-| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer4/tcp_socket.go` (buffer + teardown), Receive Buffer reassembly, 4-Way Teardown, Close()            |
-| **Mikhael Benrael Tampubolon (13524009)**      | `layer4/udp.go`, UDP Datagram serialization/deserialization + Pseudo-Header checksum                      |
-| **Nicholas Wise Saragih Sumbayak (13524037)**  | L4 CLI commands (`tcp_connect`, `http_server`), Host TCP socket registry & dispatch, integration testing  |
+| Anggota                                        | Tugas                                                                                                    |
+| :--------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer4/tcp.go`, TCP Segment serialization/deserialization + Pseudo-Header checksum                      |
+| **Muhammad Jordan Ferimeison (13524047)**      | `layer4/tcp_socket.go` (state machine), TCP State Machine: 3-Way Handshake, FIN handling, TIME_WAIT      |
+| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer4/tcp_socket.go` (buffer + teardown), Receive Buffer reassembly, 4-Way Teardown, Close()           |
+| **Mikhael Benrael Tampubolon (13524009)**      | `layer4/udp.go`, UDP Datagram serialization/deserialization + Pseudo-Header checksum                     |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | L4 CLI commands (`tcp_connect`, `http_server`), Host TCP socket registry & dispatch, integration testing |
 
 ### Milestone 4
 
-| Anggota                                        | Tugas                                                                                                     |
-| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer7/magi_socket.go`, MagiSocket BSD-style API (Bind, Listen, Accept, Connect, Send, Recv, Close)     |
-| **Mikhael Benrael Tampubolon (13524009)**      | `layer7/http_app.go`, HTTPServer + HTTPClient using MagiSocket TCP                                        |
-| **Muhammad Jordan Ferimeison (13524047)**      | `layer7/dhcp.go`, DHCPMessage binary format + DHCPServer/DHCPClient DORA flow                             |
-| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer7/dns.go`, DNSServer + DNSClient over UDP port 53 with QUERY/REPLY protocol                         |
-| **Nicholas Wise Saragih Sumbayak (13524037)**  | `layer7/wire.go`, M4 CLI integration (cmd extension mechanism), M4 end-to-end tests                      |
+| Anggota                                        | Tugas                                                                                                |
+| :--------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| **Samuelson Dharmawan Tanuraharja (13524001)** | `layer7/magi_socket.go`, MagiSocket BSD-style API (Bind, Listen, Accept, Connect, Send, Recv, Close) |
+| **Mikhael Benrael Tampubolon (13524009)**      | `layer7/http_app.go`, HTTPServer + HTTPClient using MagiSocket TCP                                   |
+| **Muhammad Jordan Ferimeison (13524047)**      | `layer7/dhcp.go`, DHCPMessage binary format + DHCPServer/DHCPClient DORA flow                        |
+| **Miguel Rangga Deardo Sinaga (13524069)**     | `layer7/dns.go`, DNSServer + DNSClient over UDP port 53 with QUERY/REPLY protocol                    |
+| **Nicholas Wise Saragih Sumbayak (13524037)**  | `layer7/wire.go`, M4 CLI integration (cmd extension mechanism), M4 end-to-end tests                  |
 
 ### Bonus
 
-| Anggota                                        | Tugas                                                                                                     |
-| :--------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
-| **Nicholas Wise Saragih Sumbayak (13524037)**  | `rip/rip.go` + `rip/rip_engine.go`, RIPv2 implementation: packet format, engine, router integration, CLI |
+| Anggota                                       | Tugas                                                                                                    |
+| :-------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
+| **Nicholas Wise Saragih Sumbayak (13524037)** | `rip/rip.go` + `rip/rip_engine.go`, RIPv2 implementation: packet format, engine, router integration, CLI |
 
 ## Perintah CLI Tersedia
 
 ### Host Commands
+
 ```
 <host> ping <ip>                    # ICMP Echo Request
 <host> traceroute <ip>             # Hop-by-hop trace
@@ -106,6 +107,7 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 ```
 
 ### Router Commands
+
 ```
 <router> route                     # Show static routing table
 <router> rip enable                # Enable RIPv2 dynamic routing
@@ -116,11 +118,13 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 ```
 
 ### Switch Commands
+
 ```
 <switch> mac                       # Show MAC address table
 ```
 
 ### Topology Commands
+
 ```
 create <host|router|switch> <name> # Create node
 link <device1> <device2>           # Connect devices

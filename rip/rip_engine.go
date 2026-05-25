@@ -35,7 +35,7 @@ type Route struct {
 	IfIndex     int    // outgoing interface port number
 	LearnedFrom string // neighbor IP that last advertised this route
 	LastUpdate  time.Time
-	isGarbage   bool   // marked for deletion after GarbageTimer expires
+	isGarbage   bool // marked for deletion after GarbageTimer expires
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -272,10 +272,9 @@ func (e *Engine) addRouterRoute(dest string, pfxLen int, nextHop string, outIf i
 }
 
 func (e *Engine) updateRouterRoute(dest string, pfxLen int, nextHop string, outIf int) {
-	// Router doesn't support updating routes directly, so we remove and re-add
-	// For simplicity in the sim, AddRoute appends. We'll need a way to update.
-	// For now, just add (the router uses longest prefix match and picks the best)
-	e.router.UpdateOrAddRoute(dest, pfxLen, nextHop, outIf)
+	// Remove the old route entry first to avoid duplicates, then add the updated one
+	e.router.RemoveRoute(dest, pfxLen)
+	e.router.AddRoute(dest, pfxLen, nextHop, outIf)
 }
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
