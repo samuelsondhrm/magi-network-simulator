@@ -32,6 +32,17 @@ const (
 // MSL is the Maximum Segment Lifetime for TIME_WAIT (shortened for simulation).
 const MSL = 5 * time.Second
 
+// UnackedSegment tracks a sent segment awaiting acknowledgment
+type UnackedSegment struct {
+	seqNum   uint32        // Starting sequence number
+	data     []byte        // Payload data (nil for SYN/FIN-only)
+	flags    uint8         // TCP flags
+	sendTime time.Time     // When segment was first sent
+	rtxCount int           // Number of retransmissions so far
+	timer    *time.Timer   // Retransmission timer
+	rto      time.Duration // Current RTO for this segment
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // TCPSocket struct
 // ──────────────────────────────────────────────────────────────────────────────
@@ -87,6 +98,23 @@ type TCPSocket struct {
 	receiveBuffer map[uint32][]byte
 	nextExpected  uint32
 	readyChan     chan []byte
+
+	// Send buffer for unacknowledged segments (retransmission support)
+	unackedSegments map[uint32]*UnackedSegment // key: sequence number
+	sndUna          uint32                     // oldest unacknowledged sequence number
+	sndNxt          uint32                     // next sequence number to send
+
+	// RTO calculation (RFC 6298)
+	srtt   time.Duration // smoothed round-trip time
+	rttvar time.Duration // round-trip time variation
+	rto    time.Duration // current retransmission timeout
+
+	// Retransmission limits
+	maxRetransmissions int           // max retry attempts (default: 5)
+	minRTO             time.Duration // minimum RTO (default: 200ms)
+	maxRTO             time.Duration // maximum RTO (default: 60s)
+
+	rtxAbortCh chan error // channel to signal retransmission abort
 }
 
 // NewTCPSocket creates a new TCPSocket in CLOSED state.
@@ -105,6 +133,19 @@ func NewTCPSocket(
 		pendingConns:  make(map[string]*TCPSocket),
 		receiveBuffer: make(map[uint32][]byte),
 		readyChan:     make(chan []byte, 64),
+		// Send buffer initialization
+		unackedSegments: make(map[uint32]*UnackedSegment),
+		sndUna:          0,
+		sndNxt:          0,
+		// RTO initialization (RFC 6298: initial RTO = 1s)
+		srtt:   0,
+		rttvar: 0,
+		rto:    1 * time.Second,
+		// Retransmission limits
+		maxRetransmissions: 5,
+		minRTO:             200 * time.Millisecond,
+		maxRTO:             60 * time.Second,
+		rtxAbortCh:         make(chan error, 1),
 	}
 }
 
@@ -356,19 +397,32 @@ func (s *TCPSocket) handleListen(srcIP string, seg *TCPSegment) {
 	}
 
 	child := &TCPSocket{
-		state:         StateSynRcvd,
-		localIP:       s.localIP,
-		localPort:     s.localPort,
-		remoteIP:      srcIP,
-		remotePort:    seg.SrcPort,
-		seqNum:        generateISN(),
-		ackNum:        seg.SeqNum + 1, // SYN consumes 1 seq num
-		bus:           s.bus,
-		sendIPFn:      s.sendIPFn,
-		pendingConns:  make(map[string]*TCPSocket),
-		receiveBuffer: make(map[uint32][]byte),
-		readyChan:     make(chan []byte, 64),
-		parent:        s,
+		state:              StateSynRcvd,
+		localIP:            s.localIP,
+		localPort:          s.localPort,
+		remoteIP:           srcIP,
+		remotePort:         seg.SrcPort,
+		seqNum:             generateISN(),
+		ackNum:             seg.SeqNum + 1, // SYN consumes 1 seq num
+		bus:                s.bus,
+		sendIPFn:           s.sendIPFn,
+		pendingConns:       make(map[string]*TCPSocket),
+		receiveBuffer:      make(map[uint32][]byte),
+		readyChan:          make(chan []byte, 64),
+		parent:             s,
+		// Send buffer initialization
+		unackedSegments:    make(map[uint32]*UnackedSegment),
+		sndUna:             0,
+		sndNxt:             0,
+		// RTO initialization
+		srtt:               0,
+		rttvar:             0,
+		rto:                1 * time.Second,
+		// Retransmission limits
+		maxRetransmissions: 5,
+		minRTO:             200 * time.Millisecond,
+		maxRTO:             60 * time.Second,
+		rtxAbortCh:         make(chan error, 1),
 	}
 
 	key := connKey(srcIP, seg.SrcPort)
@@ -386,6 +440,11 @@ func (s *TCPSocket) handleListen(srcIP string, seg *TCPSegment) {
 func (s *TCPSocket) handleSynSent(seg *TCPSegment) {
 	// RST → connection refused
 	if seg.HasFlag(TCPFlagRST) {
+		// Cancel SYN retransmission timer
+		if seg, exists := s.unackedSegments[s.seqNum-1]; exists && seg.timer != nil {
+			seg.timer.Stop()
+		}
+		delete(s.unackedSegments, s.seqNum-1)
 		s.setState(StateClosed)
 		if s.connectedCh != nil {
 			s.connectedCh <- fmt.Errorf("tcp connect: connection refused (RST from %s:%d)", s.remoteIP, s.remotePort)
@@ -402,14 +461,28 @@ func (s *TCPSocket) handleSynSent(seg *TCPSegment) {
 		return
 	}
 
+	// Get the SYN segment to measure RTT
+	synsSeq := s.seqNum - 1
+	if synSeg, exists := s.unackedSegments[synsSeq]; exists {
+		// Measure RTT and update RTO
+		rtt := time.Since(synSeg.sendTime)
+		s.updateRTO(rtt)
+
+		// Cancel SYN retransmission timer
+		if synSeg.timer != nil {
+			synSeg.timer.Stop()
+		}
+		delete(s.unackedSegments, synsSeq)
+	}
+
 	s.ackNum = seg.SeqNum + 1 // SYN-ACK consumes 1 seq num
 	s.nextExpected = s.ackNum // first data byte expected
 	s.sendSegmentLocked(TCPFlagACK, nil)
 	s.setState(StateEstablished)
 
 	s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
-		"[%s:%d] ← [%s:%d] SYN-ACK received, ACK sent — ESTABLISHED",
-		s.localIP, s.localPort, s.remoteIP, s.remotePort))
+		"[%s:%d] ← [%s:%d] SYN-ACK received, ACK sent — ESTABLISHED (RTT: %v, RTO: %v)",
+		s.localIP, s.localPort, s.remoteIP, s.remotePort, s.srtt, s.rto))
 
 	if s.connectedCh != nil {
 		s.connectedCh <- nil
@@ -454,6 +527,11 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 
 // handleEstablished: ESTABLISHED — normal data transfer or passive close.
 func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
+	// Process ACK first (even if there are other flags)
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	// Process payload first (even if FIN is also set)
 	if len(seg.Payload) > 0 {
 		s.reassembleLocked(seg)
@@ -472,8 +550,58 @@ func (s *TCPSocket) handleEstablished(seg *TCPSegment) {
 	}
 }
 
+// handleAck processes an ACK, updating the send buffer and RTO.
+// Caller must hold s.mu.
+func (s *TCPSocket) handleAck(ackNum uint32) {
+	// Calculate RTT for the oldest unacked segment that's being ACKed
+	var rtt time.Duration
+	var rttMeasured bool
+
+	// Find and remove all segments that are fully acknowledged
+	for seqNum, seg := range s.unackedSegments {
+		segEnd := seg.seqNum + uint32(len(seg.data))
+		if seg.flags&TCPFlagSYN != 0 {
+			segEnd++
+		}
+		if seg.flags&TCPFlagFIN != 0 {
+			segEnd++
+		}
+
+		// If this segment is fully ACKed
+		if segEnd <= ackNum {
+			// Measure RTT from the first segment being ACKed (oldest)
+			if !rttMeasured && seg.rtxCount == 0 {
+				rtt = time.Since(seg.sendTime)
+				rttMeasured = true
+			}
+
+			// Cancel timer and remove from send buffer
+			s.cancelRetransmissionTimer(seqNum)
+			delete(s.unackedSegments, seqNum)
+		}
+	}
+
+	// Update RTO if we measured a valid RTT
+	if rttMeasured && rtt > 0 {
+		s.updateRTO(rtt)
+		s.publishEventLocked(event.EventTCPAck, fmt.Sprintf(
+			"[%s:%d] RTT measured: %v, updated RTO: %v",
+			s.localIP, s.localPort, rtt, s.rto))
+	}
+
+	// Update sndUna to the ACK number
+	if ackNum > s.sndUna {
+		s.sndUna = ackNum
+	}
+}
+
 // handleFinWait1: FIN_WAIT_1 — we sent FIN, waiting for ACK (and possibly FIN).
 func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
+	// Process ACK for our FIN first
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	// Simultaneous close: remote sends FIN before we get ACK for ours
 	if seg.HasFlag(TCPFlagFIN) && !seg.HasFlag(TCPFlagACK) {
 		s.ackNum = seg.SeqNum + uint32(len(seg.Payload)) + 1
@@ -506,6 +634,11 @@ func (s *TCPSocket) handleFinWait1(seg *TCPSegment) {
 
 // handleFinWait2: FIN_WAIT_2 — waiting for remote's FIN.
 func (s *TCPSocket) handleFinWait2(seg *TCPSegment) {
+	// Process any ACKs
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	if !seg.HasFlag(TCPFlagFIN) {
 		return
 	}
@@ -522,6 +655,11 @@ func (s *TCPSocket) handleFinWait2(seg *TCPSegment) {
 
 // handleLastAck: LAST_ACK — we sent FIN (from CLOSE_WAIT), waiting for final ACK.
 func (s *TCPSocket) handleLastAck(seg *TCPSegment) {
+	// Process the final ACK
+	if seg.HasFlag(TCPFlagACK) {
+		s.handleAck(seg.AckNum)
+	}
+
 	if !seg.HasFlag(TCPFlagACK) {
 		return
 	}
@@ -616,15 +754,56 @@ func (s *TCPSocket) sendSegment(flags uint8, payload []byte) error {
 }
 
 // sendSegmentLocked builds and sends a TCP segment. Caller must hold s.mu.
+// Also tracks the segment in the send buffer for retransmission.
 func (s *TCPSocket) sendSegmentLocked(flags uint8, payload []byte) error {
 	if s.sendIPFn == nil {
 		return fmt.Errorf("tcp: sendIPFn not set")
 	}
 
+	// Calculate segment length for sequence number advancement
+	segLen := uint32(len(payload))
+	if flags&TCPFlagSYN != 0 {
+		segLen++
+	}
+	if flags&TCPFlagFIN != 0 {
+		segLen++
+	}
+
+	// Don't track pure ACKs (no payload, not SYN, not FIN) in send buffer
+	// They don't need retransmission
+	shouldTrack := segLen > 0 || (flags&TCPFlagSYN != 0) || (flags&TCPFlagFIN != 0)
+
+	currentSeq := s.seqNum
+
+	if shouldTrack {
+		// Store in send buffer for potential retransmission
+		// Make a copy of payload to avoid external modifications
+		var payloadCopy []byte
+		if len(payload) > 0 {
+			payloadCopy = make([]byte, len(payload))
+			copy(payloadCopy, payload)
+		}
+
+		s.unackedSegments[currentSeq] = &UnackedSegment{
+			seqNum:   currentSeq,
+			data:     payloadCopy,
+			flags:    flags,
+			sendTime: time.Now(),
+			rtxCount: 0,
+			rto:      s.getCurrentRTO(),
+		}
+
+		// Update sndNxt to track next sequence number
+		s.sndNxt = currentSeq + segLen
+
+		// Start retransmission timer
+		s.startRetransmissionTimer(currentSeq)
+	}
+
 	seg := &TCPSegment{
 		SrcPort: s.localPort,
 		DstPort: s.remotePort,
-		SeqNum:  s.seqNum,
+		SeqNum:  currentSeq,
 		AckNum:  s.ackNum,
 		Flags:   flags,
 		Window:  65535,
@@ -697,6 +876,201 @@ func (s *TCPSocket) publishEventLocked(evType, summary string) {
 // connKey returns a unique string key for a remote endpoint.
 func connKey(remoteIP string, remotePort uint16) string {
 	return fmt.Sprintf("%s:%d", remoteIP, remotePort)
+}
+
+// updateRTO updates the retransmission timeout based on RTT measurement.
+// Implements RFC 6298 algorithm.
+// Caller must hold s.mu.
+func (s *TCPSocket) updateRTO(rtt time.Duration) {
+	if s.srtt == 0 {
+		// First RTT measurement
+		s.srtt = rtt
+		s.rttvar = rtt / 2
+	} else {
+		// Subsequent measurements
+		s.rttvar = (3*s.rttvar + abs(s.srtt-rtt)) / 4
+		s.srtt = (7*s.srtt + rtt) / 8
+	}
+	
+	// RTO = SRTT + max(G, K*RTTVAR) where K = 4, G = clock granularity (1ms)
+	s.rto = s.srtt + max(1*time.Millisecond, 4*s.rttvar)
+	
+	// Clamp to min/max bounds
+	if s.rto < s.minRTO {
+		s.rto = s.minRTO
+	}
+	if s.rto > s.maxRTO {
+		s.rto = s.maxRTO
+	}
+}
+
+// getCurrentRTO returns the current RTO value.
+// Caller must hold s.mu.
+func (s *TCPSocket) getCurrentRTO() time.Duration {
+	if s.rto == 0 {
+		return 1 * time.Second // initial RTO
+	}
+	return s.rto
+}
+
+// abs returns the absolute value of a duration.
+func abs(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+// max returns the maximum of two durations.
+func max(a, b time.Duration) time.Duration {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// startRetransmissionTimer starts the retransmission timer for a segment.
+// This should be called after sending a segment.
+// Caller must hold s.mu.
+func (s *TCPSocket) startRetransmissionTimer(seqNum uint32) {
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists {
+		return
+	}
+
+	// Cancel any existing timer
+	if seg.timer != nil {
+		seg.timer.Stop()
+	}
+
+	// Start new timer with current RTO
+	rto := s.getCurrentRTO()
+	seg.rto = rto
+	seg.timer = time.AfterFunc(rto, func() {
+		s.handleRetransmissionTimeout(seqNum)
+	})
+}
+
+// cancelRetransmissionTimer cancels the timer for a segment.
+// Caller must hold s.mu.
+func (s *TCPSocket) cancelRetransmissionTimer(seqNum uint32) {
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists || seg.timer == nil {
+		return
+	}
+	seg.timer.Stop()
+	seg.timer = nil
+}
+
+// handleRetransmissionTimeout processes a retransmission timeout.
+// This runs in its own goroutine (from time.AfterFunc).
+func (s *TCPSocket) handleRetransmissionTimeout(seqNum uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Check if segment still exists and needs retransmission
+	seg, exists := s.unackedSegments[seqNum]
+	if !exists {
+		return // Segment was already ACKed
+	}
+
+	// Check if state allows retransmission
+	if s.state != StateEstablished && s.state != StateSynSent &&
+		s.state != StateSynRcvd && s.state != StateFinWait1 {
+		return // Don't retransmit in closing states
+	}
+
+	// Check max retransmissions
+	seg.rtxCount++
+	if seg.rtxCount > s.maxRetransmissions {
+		s.abortConnection(fmt.Errorf("max retransmissions exceeded for segment seq=%d", seqNum))
+		return
+	}
+
+	// Exponential backoff: double the RTO for this segment
+	seg.rto *= 2
+	if seg.rto > s.maxRTO {
+		seg.rto = s.maxRTO
+	}
+
+	// Retransmit the segment
+	s.publishEventLocked(event.EventTCPRtx, fmt.Sprintf(
+		"[%s:%d] Retransmitting segment seq=%d (attempt %d/%d, RTO=%v)",
+		s.localIP, s.localPort, seqNum, seg.rtxCount, s.maxRetransmissions, seg.rto))
+
+	s.retransmitSegment(seg)
+
+	// Restart timer with doubled RTO
+	seg.timer = time.AfterFunc(seg.rto, func() {
+		s.handleRetransmissionTimeout(seqNum)
+	})
+}
+
+// retransmitSegment sends a segment again without modifying sequence numbers.
+// Caller must hold s.mu.
+func (s *TCPSocket) retransmitSegment(seg *UnackedSegment) {
+	if s.sendIPFn == nil {
+		return
+	}
+
+	tcpSeg := &TCPSegment{
+		SrcPort: s.localPort,
+		DstPort: s.remotePort,
+		SeqNum:  seg.seqNum,
+		AckNum:  s.ackNum,
+		Flags:   seg.flags,
+		Window:  65535,
+		Payload: seg.data,
+	}
+
+	segBytes := tcpSeg.ToBytes()
+	checksum := CalculateTCPChecksum(s.localIP, s.remoteIP, segBytes)
+	binary.BigEndian.PutUint16(segBytes[16:18], checksum)
+
+	s.sendIPFn(s.remoteIP, segBytes)
+}
+
+// abortConnection sends RST and closes the connection due to retransmission failure.
+// Caller must hold s.mu.
+func (s *TCPSocket) abortConnection(err error) {
+	s.publishEventLocked(event.EventTCPError, fmt.Sprintf(
+		"[%s:%d] Connection aborted: %v",
+		s.localIP, s.localPort, err))
+
+	// Send RST
+	s.sendSegmentLocked(TCPFlagRST, nil)
+
+	// Clear all pending retransmissions
+	for seqNum, seg := range s.unackedSegments {
+		if seg.timer != nil {
+			seg.timer.Stop()
+		}
+		delete(s.unackedSegments, seqNum)
+	}
+
+	oldState := s.state
+	s.setState(StateClosed)
+
+	// Signal error to waiting goroutines
+	if oldState == StateSynSent && s.connectedCh != nil {
+		select {
+		case s.connectedCh <- err:
+		default:
+		}
+	}
+
+	if (oldState == StateFinWait1 || oldState == StateLastAck) && s.closedCh != nil {
+		select {
+		case s.closedCh <- err:
+		default:
+		}
+	}
+
+	// Signal via rtxAbortCh
+	select {
+	case s.rtxAbortCh <- err:
+	default:
+	}
 }
 
 // generateISN produces a random 32-bit Initial Sequence Number using crypto/rand.

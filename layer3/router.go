@@ -574,14 +574,3 @@ func (r *Router) UpdateOrAddRoute(destNetwork string, prefixLen int, nextHop str
 	}
 	r.AddRoute(destNetwork, prefixLen, nextHop, outInterface)
 }
-
-// RemoveRoute menghapus route dari Routing Table Router
-func (r *Router) RemoveRoute(destNetwork string, prefixLen int) {
-	var newTable []RoutingEntry
-	for _, entry := range r.RoutingTable {
-		if !(entry.DestNetwork == destNetwork && entry.PrefixLen == prefixLen) {
-			newTable = append(newTable, entry)
-		}
-	}
-	r.RoutingTable = newTable
-}
