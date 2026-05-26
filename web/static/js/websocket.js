@@ -60,8 +60,8 @@ const WSClient = {
             case 'TOPOLOGY_CHANGE':
                 if (typeof api !== 'undefined' && api.getTopology) {
                     api.getTopology().then((topology) => {
-                        if (typeof TopologyRenderer !== 'undefined' && TopologyRenderer.render) {
-                            TopologyRenderer.render(topology);
+                        if (typeof ui !== 'undefined' && ui.loadTopology) {
+                            ui.loadTopology(topology);
                         }
                     }).catch((err) => {
                         console.error('[WS] Failed to refresh topology:', err);
