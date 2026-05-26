@@ -43,12 +43,21 @@ const WSClient = {
             case 'ARP_REPLY':
             case 'ICMP_ECHO':
             case 'ICMP_REPLY':
+            case 'ICMP_UNREACHABLE':
             case 'TCP_SYN':
             case 'TCP_SYN_ACK':
             case 'TCP_ACK':
             case 'TCP_FIN':
             case 'TCP_RETRANSMIT':
+            case 'TCP_ERROR':
             case 'RIP_UPDATE':
+            case 'DHCP_DISCOVER':
+            case 'DHCP_OFFER':
+            case 'DHCP_ACK':
+            case 'DNS_QUERY':
+            case 'DNS_REPLY':
+            case 'HTTP_GET':
+            case 'HTTP_RESPONSE':
                 if (typeof PacketAnimator !== 'undefined' && PacketAnimator.animatePacket) {
                     PacketAnimator.animatePacket(data);
                 }

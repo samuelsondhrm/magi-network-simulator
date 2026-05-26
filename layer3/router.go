@@ -136,6 +136,21 @@ func (r *Router) HandleCommand(cmd core.Command) {
 	case "rip":
 		cmd.Result <- r.handleRIPCommand(cmd.Args)
 		return
+	case "arp":
+		table := r.arpCache.GetTable()
+		if len(table) == 0 {
+			cmd.Result <- fmt.Sprintf("[%s] ARP Cache kosong", r.GetName())
+			return
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("[%s] ARP Cache:\n", r.GetName()))
+		sb.WriteString("  IP Address        MAC Address\n")
+		sb.WriteString("  ---------------   -----------------\n")
+		for ip, mac := range table {
+			sb.WriteString(fmt.Sprintf("  %-17s  %s\n", ip, mac))
+		}
+		cmd.Result <- sb.String()
+		return
 	}
 	base := r.Node.(*core.NodeBase)
 	base.HandleCommand(cmd)

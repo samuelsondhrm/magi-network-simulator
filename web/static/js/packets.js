@@ -18,31 +18,19 @@ const PacketAnimator = {
         }
 
         let color;
-        switch (type) {
-            case 'ARP':
-                color = '#ff4757';
-                break;
-            case 'ICMP':
-                color = '#ffd93d';
-                break;
-            case 'TCP':
-            case 'SYN':
-            case 'ACK':
-            case 'FIN':
-            case 'RETRANSMIT':
-                color = '#4a9eff';
-                break;
-            case 'UDP':
-                color = '#00d9a5';
-                break;
-            case 'HTTP':
-                color = '#a855f7';
-                break;
-            case 'RIP':
-                color = '#ff8c42';
-                break;
-            default:
-                color = '#ffffff';
+        const upperType = (type || '').toUpperCase();
+        if (upperType.startsWith('ARP') || upperType === 'PACKET_SENT') {
+            color = '#00d9a5'; // Teal (Layer 2)
+        } else if (upperType.startsWith('ICMP')) {
+            color = '#4a9eff'; // Blue (Layer 3)
+        } else if (upperType.startsWith('TCP') || ['SYN', 'ACK', 'FIN', 'RETRANSMIT'].includes(upperType)) {
+            color = '#a855f7'; // Purple (Layer 4)
+        } else if (upperType.startsWith('HTTP') || upperType.startsWith('DNS') || upperType.startsWith('DHCP') || upperType === 'UDP') {
+            color = '#f59e0b'; // Amber (Layer 7)
+        } else if (upperType.startsWith('RIP')) {
+            color = '#ff8c42'; // Orange (Routing)
+        } else {
+            color = '#ffffff';
         }
 
         const packet = new Konva.Circle({

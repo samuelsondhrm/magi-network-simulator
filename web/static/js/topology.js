@@ -68,7 +68,17 @@ const TopologyRenderer = {
     },
 
     addNode(nodeData) {
-        const { name, type, x = 100, y = 100 } = nodeData;
+        const name = nodeData.name;
+        const type = nodeData.type;
+        let x = 100;
+        let y = 100;
+        if (nodeData.position && nodeData.position.x !== undefined && nodeData.position.y !== undefined) {
+            x = nodeData.position.x;
+            y = nodeData.position.y;
+        } else if (nodeData.x !== undefined && nodeData.y !== undefined) {
+            x = nodeData.x;
+            y = nodeData.y;
+        }
 
         if (this.nodes[name]) {
             console.warn(`[TopologyRenderer] Node "${name}" already exists`);
@@ -156,10 +166,23 @@ const TopologyRenderer = {
         });
 
         group.on('dragend', () => {
-            nodeData.x = group.x();
-            nodeData.y = group.y();
+            const nx = group.x();
+            const ny = group.y();
+            nodeData.x = nx;
+            nodeData.y = ny;
+            if (!nodeData.position) {
+                nodeData.position = {};
+            }
+            nodeData.position.x = nx;
+            nodeData.position.y = ny;
             this.updateLink(name);
             this.layer.batchDraw();
+
+            if (typeof api !== 'undefined' && api.savePosition) {
+                api.savePosition(name, nx, ny).catch(err => {
+                    console.error('[TopologyRenderer] Failed to save node position:', err);
+                });
+            }
         });
 
         group.on('contextmenu', (e) => {

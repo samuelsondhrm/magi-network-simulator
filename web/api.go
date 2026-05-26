@@ -50,6 +50,7 @@ func (api *APIServer) RegisterRoutes() {
 	http.HandleFunc("/api/topology/link", api.handleLink)
 	http.HandleFunc("/api/topology/unlink", api.handleUnlink)
 	http.HandleFunc("/api/topology/delete", api.handleDelete)
+	http.HandleFunc("/api/topology/position", api.handlePosition)
 	http.HandleFunc("/api/command", api.handleCommand)
 }
 
@@ -69,11 +70,25 @@ func (api *APIServer) handleTopology(w http.ResponseWriter, r *http.Request) {
 	nodes := api.sim.AllNodes()
 	links := api.sim.AllPendingLinks()
 
+	type routerInterfaceInfo struct {
+		Name    string `json:"name"`
+		IP      string `json:"ip"`
+		Netmask string `json:"netmask"`
+	}
+
+	type routerRouteInfo struct {
+		Destination string `json:"destination"`
+		Gateway     string `json:"gateway"`
+		Interface   string `json:"interface"`
+	}
+
 	type nodeInfo struct {
-		Name     string            `json:"name"`
-		Type     string            `json:"type"`
-		Meta     map[string]string `json:"meta"`
-		Position *NodePosition     `json:"position,omitempty"`
+		Name       string                `json:"name"`
+		Type       string                `json:"type"`
+		Meta       map[string]string     `json:"meta"`
+		Position   *NodePosition         `json:"position,omitempty"`
+		Interfaces []routerInterfaceInfo `json:"interfaces,omitempty"`
+		Routes     []routerRouteInfo     `json:"routes,omitempty"`
 	}
 
 	type linkInfo struct {
@@ -98,6 +113,25 @@ func (api *APIServer) handleTopology(w http.ResponseWriter, r *http.Request) {
 		}
 		if pos, ok := api.ts.GetPosition(n.GetName()); ok {
 			ni.Position = &pos
+		}
+		if r, ok := n.(*layer3.Router); ok {
+			base := r.Base()
+			ni.Interfaces = make([]routerInterfaceInfo, 0, len(base.Interfaces))
+			for port, iface := range base.Interfaces {
+				ni.Interfaces = append(ni.Interfaces, routerInterfaceInfo{
+					Name:    fmt.Sprintf("port %d", port),
+					IP:      iface.IPAddress,
+					Netmask: iface.SubnetMask,
+				})
+			}
+			ni.Routes = make([]routerRouteInfo, 0, len(r.RoutingTable))
+			for _, entry := range r.RoutingTable {
+				ni.Routes = append(ni.Routes, routerRouteInfo{
+					Destination: entry.DestNetwork,
+					Gateway:     entry.NextHopIP,
+					Interface:   fmt.Sprintf("port %d", entry.OutInterface),
+				})
+			}
 		}
 		resp.Nodes = append(resp.Nodes, ni)
 	}
@@ -395,6 +429,43 @@ func (api *APIServer) handleCommand(w http.ResponseWriter, r *http.Request) {
 		"output": result,
 	})
 }
+
+// ─── POST /api/topology/position ──────────────────────────────────────────
+
+func (api *APIServer) handlePosition(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Name string  `json:"name"`
+		X    float64 `json:"x"`
+		Y    float64 `json:"y"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	if req.Name == "" {
+		errorResponse(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	api.ts.SetPosition(req.Name, req.X, req.Y)
+
+	jsonResponse(w, http.StatusOK, map[string]string{
+		"status": "position_updated",
+		"name":   req.Name,
+	})
+}
+
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 

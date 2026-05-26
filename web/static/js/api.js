@@ -83,6 +83,21 @@ const api = {
         }
     },
 
+    async savePosition(name, x, y) {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/topology/position`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, x, y })
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (error) {
+            console.error('[API] savePosition failed:', error);
+            throw error;
+        }
+    },
+
     async sendCommand(target, command) {
         try {
             const response = await fetch(`${this.baseUrl}/api/command`, {

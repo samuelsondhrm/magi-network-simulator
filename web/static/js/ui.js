@@ -183,18 +183,15 @@ const ui = {
 
         const time = new Date().toLocaleTimeString();
         const summary = event.summary || event.message || JSON.stringify(event);
-        const layer = event.layer || 'unknown';
 
-        const layerColors = {
-            physical: '#4a9eff',
-            datalink: '#00d9a5',
-            network: '#ffd93d',
-            transport: '#ff8c42',
-            application: '#a855f7',
-            unknown: '#888888',
+        const layerColorMap = {
+            2: '#00d9a5',  // L2 teal
+            3: '#4a9eff',  // L3 blue
+            4: '#a855f7',  // L4 purple
+            7: '#f59e0b',  // L7 amber
+            0: '#888888',  // system/topology
         };
-
-        const color = layerColors[layer.toLowerCase()] || layerColors.unknown;
+        const color = layerColorMap[event.layer] || '#888888';
 
         const item = document.createElement('div');
         item.className = 'event-item';
@@ -228,14 +225,16 @@ const ui = {
         `;
 
         if (nodeData.type === 'host') {
+            const ipVal = nodeData.ip || (nodeData.meta && nodeData.meta.ip_address) || 'N/A';
+            const gwVal = nodeData.gateway || (nodeData.meta && nodeData.meta.default_gateway) || 'N/A';
             html += `
                 <div class="prop-section">
                     <div class="prop-label">IP Address</div>
-                    <div class="prop-value">${nodeData.ip || 'N/A'}</div>
+                    <div class="prop-value">${ipVal}</div>
                 </div>
                 <div class="prop-section">
                     <div class="prop-label">Gateway</div>
-                    <div class="prop-value">${nodeData.gateway || 'N/A'}</div>
+                    <div class="prop-value">${gwVal}</div>
                 </div>
             `;
         } else if (nodeData.type === 'router') {
@@ -264,12 +263,28 @@ const ui = {
             html += `</div>`;
         }
 
-        html += `
-            <div class="prop-actions">
-                <button class="action-btn" data-action="ping" data-name="${nodeData.name}">Ping</button>
-                <button class="action-btn" data-action="routes" data-name="${nodeData.name}">Show Routes</button>
-            </div>
-        `;
+        if (nodeData.type === 'host') {
+            html += `
+                <div class="prop-actions">
+                    <button class="action-btn" data-action="ping" data-name="${nodeData.name}">Ping</button>
+                    <button class="action-btn" data-action="traceroute" data-name="${nodeData.name}">Traceroute</button>
+                    <button class="action-btn" data-action="arp" data-name="${nodeData.name}">Show ARP Cache</button>
+                </div>
+            `;
+        } else if (nodeData.type === 'router') {
+            html += `
+                <div class="prop-actions">
+                    <button class="action-btn" data-action="routes" data-name="${nodeData.name}">Show Routes</button>
+                    <button class="action-btn" data-action="arp" data-name="${nodeData.name}">Show ARP Cache</button>
+                </div>
+            `;
+        } else if (nodeData.type === 'switch') {
+            html += `
+                <div class="prop-actions">
+                    <button class="action-btn" data-action="mac" data-name="${nodeData.name}">Show MAC Table</button>
+                </div>
+            `;
+        }
 
         content.innerHTML = html;
 
@@ -279,8 +294,18 @@ const ui = {
                 const name = btn.dataset.name;
                 if (action === 'ping') {
                     this.pingNode(name);
+                } else if (action === 'traceroute') {
+                    this.tracerouteNode(name);
                 } else if (action === 'routes') {
                     this.showRoutes(name);
+                } else if (action === 'arp') {
+                    api.sendCommand(name, 'arp').then(result => {
+                        alert(result.output || JSON.stringify(result));
+                    }).catch(err => alert('ARP failed: ' + err.message));
+                } else if (action === 'mac') {
+                    api.sendCommand(name, 'mac').then(result => {
+                        alert(result.output || JSON.stringify(result));
+                    }).catch(err => alert('MAC table failed: ' + err.message));
                 }
             });
         });
@@ -352,12 +377,30 @@ const ui = {
         menu.innerHTML = '';
 
         if (type === 'node') {
-            menu.innerHTML = `
-                <div class="context-menu-item" data-action="ping" data-name="${data.name}">Ping</div>
-                <div class="context-menu-item" data-action="configure" data-name="${data.name}">Configure</div>
+            const nodeGroup = TopologyRenderer.nodes[data.name];
+            const nodeType = nodeGroup ? nodeGroup.data.type : 'host';
+            let menuHtml = '';
+            if (nodeType === 'host') {
+                menuHtml = `
+                    <div class="context-menu-item" data-action="ping" data-name="${data.name}">Ping</div>
+                    <div class="context-menu-item" data-action="traceroute" data-name="${data.name}">Traceroute</div>
+                    <div class="context-menu-item" data-action="arp" data-name="${data.name}">Show ARP Cache</div>
+                `;
+            } else if (nodeType === 'router') {
+                menuHtml = `
+                    <div class="context-menu-item" data-action="routes" data-name="${data.name}">Show Routes</div>
+                    <div class="context-menu-item" data-action="arp" data-name="${data.name}">Show ARP Cache</div>
+                `;
+            } else if (nodeType === 'switch') {
+                menuHtml = `
+                    <div class="context-menu-item" data-action="mac" data-name="${data.name}">Show MAC Table</div>
+                `;
+            }
+            menuHtml += `
                 <div class="context-menu-separator"></div>
                 <div class="context-menu-item" data-action="delete" data-name="${data.name}">Delete</div>
             `;
+            menu.innerHTML = menuHtml;
         } else if (type === 'link') {
             const [epA, epB] = data.key.split('|');
             menu.innerHTML = `
@@ -383,8 +426,21 @@ const ui = {
                     case 'ping':
                         this.pingNode(name);
                         break;
-                    case 'configure':
-                        alert('Configure not implemented');
+                    case 'traceroute':
+                        this.tracerouteNode(name);
+                        break;
+                    case 'routes':
+                        this.showRoutes(name);
+                        break;
+                    case 'arp':
+                        api.sendCommand(name, 'arp').then(result => {
+                            alert(result.output || JSON.stringify(result));
+                        }).catch(err => alert('ARP failed: ' + err.message));
+                        break;
+                    case 'mac':
+                        api.sendCommand(name, 'mac').then(result => {
+                            alert(result.output || JSON.stringify(result));
+                        }).catch(err => alert('MAC table failed: ' + err.message));
                         break;
                     case 'delete':
                         this.deleteNode(name);
@@ -424,6 +480,18 @@ const ui = {
         }).catch(err => {
             console.error('[UI] Ping failed:', err);
             alert('Ping failed: ' + err.message);
+        });
+    },
+
+    tracerouteNode(name) {
+        const target = prompt('Enter target IP:');
+        if (!target) return;
+
+        api.sendCommand(name, `traceroute ${target}`).then(result => {
+            alert(result.output || JSON.stringify(result));
+        }).catch(err => {
+            console.error('[UI] Traceroute failed:', err);
+            alert('Traceroute failed: ' + err.message);
         });
     },
 

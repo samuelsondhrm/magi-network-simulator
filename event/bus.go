@@ -51,11 +51,11 @@ const (
 // menampilkannya. Format Summary harus konsisten: "[NamaNode] deskripsi aksi"
 // contoh: "[H1] Memulai ARP Request untuk 192.168.1.1..."
 type SimEvent struct {
-	Type    string // gunakan konstanta di atas, e.g. EventARPRequest
-	From    string // nama node sumber, e.g. "H1"
-	To      string // nama node tujuan, e.g. "SW1" atau "BROADCAST"
-	Layer   int    // OSI layer: 2, 3, 4, atau 7
-	Summary string // teks human-readable untuk log CLI dan WebSocket browser
+	Type    string `json:"type"`    // gunakan konstanta di atas, e.g. EventARPRequest
+	From    string `json:"from"`    // nama node sumber, e.g. "H1"
+	To      string `json:"to"`      // nama node tujuan, e.g. "SW1" atau "BROADCAST"
+	Layer   int    `json:"layer"`   // OSI layer: 2, 3, 4, atau 7
+	Summary string `json:"summary"` // teks human-readable untuk log CLI dan WebSocket browser
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
