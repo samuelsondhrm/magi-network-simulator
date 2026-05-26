@@ -166,8 +166,12 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		// Set IP addresses on each router interface
 		for _, ri := range r.Interfaces {
 			iface := getOrCreateInterface(router, ri.Port)
-			ip, _ := splitCIDRUtil(ri.IPAddress)
+			ip, mask := splitCIDRUtil(ri.IPAddress)
 			iface.IPAddress = ip
+			if mask != "" {
+				pfxLen := parsePrefixLen(ri.IPAddress)
+				iface.SubnetMask = prefixLenToMaskStr(pfxLen)
+			}
 		}
 
 		// Populate routing table from JSON
@@ -399,5 +403,22 @@ func networkFromCIDR(cidr string) (string, int) {
 		netUint32&0xFF,
 	)
 	return netAddr, pfxLen
+}
+
+// prefixLenToMaskStr converts a prefix length (like 24) to a subnet mask string (like "255.255.255.0")
+func prefixLenToMaskStr(pfxLen int) string {
+	if pfxLen < 0 || pfxLen > 32 {
+		return "255.255.255.0"
+	}
+	var mask uint32 = 0
+	if pfxLen > 0 {
+		mask = ^uint32(0) << (32 - pfxLen)
+	}
+	return fmt.Sprintf("%d.%d.%d.%d",
+		(mask>>24)&0xFF,
+		(mask>>16)&0xFF,
+		(mask>>8)&0xFF,
+		mask&0xFF,
+	)
 }
 
