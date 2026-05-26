@@ -165,9 +165,11 @@ const ui = {
         list.innerHTML = '';
 
         links.forEach(link => {
+            const epA = link.endpoint_a || link.endpointA || link.nodeA;
+            const epB = link.endpoint_b || link.endpointB || link.nodeB;
             const item = document.createElement('div');
             item.className = 'link-item';
-            item.textContent = `${link.nodeA} ↔ ${link.nodeB}`;
+            item.textContent = `${epA} ↔ ${epB}`;
             item.addEventListener('click', () => {
                 // Optional: highlight link
             });
@@ -293,6 +295,54 @@ const ui = {
                 Select a node or link to view properties
             </div>
         `;
+    },
+
+    handleNodeClick(name) {
+        if (this.currentTool === 'link') {
+            if (!this.linkSource) {
+                this.linkSource = name;
+                alert(`Selected "${name}" as source node. Now click another node to connect them.`);
+            } else {
+                const target = name;
+                if (this.linkSource === target) {
+                    alert("Cannot link a node to itself.");
+                    this.linkSource = null;
+                    return;
+                }
+
+                const portA = prompt(`Enter port number for source node "${this.linkSource}" (default: 1):`, "1");
+                if (portA === null) {
+                    this.linkSource = null;
+                    return;
+                }
+
+                const portB = prompt(`Enter port number for target node "${target}" (default: 1):`, "1");
+                if (portB === null) {
+                    this.linkSource = null;
+                    return;
+                }
+
+                const delayStr = prompt(`Enter link propagation delay in ms (default: 10):`, "10");
+                if (delayStr === null) {
+                    this.linkSource = null;
+                    return;
+                }
+                const delay = parseInt(delayStr, 10) || 10;
+
+                const epA = `${this.linkSource}:${portA}`;
+                const epB = `${target}:${portB}`;
+
+                api.createLink(epA, epB, delay).then(() => {
+                    this.setTool('select');
+                }).catch(err => {
+                    console.error('[UI] Failed to create link:', err);
+                    alert('Failed to create link: ' + err.message);
+                    this.linkSource = null;
+                });
+            }
+        } else {
+            TopologyRenderer.selectNode(name);
+        }
     },
 
     showContextMenu(e, type, data) {

@@ -7,7 +7,7 @@ const TopologyRenderer = {
     selectedNode: null,
     scale: 1,
 
-    init(containerId) {
+    init(containerId) { 
         const container = document.getElementById(containerId);
         if (!container) {
             console.error(`[TopologyRenderer] Container #${containerId} not found`);
@@ -148,7 +148,11 @@ const TopologyRenderer = {
 
         group.on('click', (e) => {
             e.cancelBubble = true;
-            this.selectNode(name);
+            if (typeof ui !== 'undefined' && ui.handleNodeClick) {
+                ui.handleNodeClick(name);
+            } else {
+                this.selectNode(name);
+            }
         });
 
         group.on('dragend', () => {
@@ -176,7 +180,18 @@ const TopologyRenderer = {
     },
 
     addLink(linkData) {
-        const { nodeA, nodeB, delay = 0 } = linkData;
+        const epA = linkData.endpoint_a || linkData.endpointA || linkData.nodeA;
+        const epB = linkData.endpoint_b || linkData.endpointB || linkData.nodeB;
+        const delay = linkData.delay_ms !== undefined ? linkData.delay_ms : (linkData.delay || 0);
+
+        if (!epA || !epB) {
+            console.error(`[TopologyRenderer] Cannot link: missing endpoint data`, linkData);
+            return;
+        }
+
+        const nodeA = epA.split(':')[0];
+        const nodeB = epB.split(':')[0];
+
         const key = this._linkKey(nodeA, nodeB);
         const reverseKey = this._linkKey(nodeB, nodeA);
 
@@ -188,7 +203,7 @@ const TopologyRenderer = {
         const groupB = this.nodes[nodeB];
 
         if (!groupA || !groupB) {
-            console.error(`[TopologyRenderer] Cannot link: one or both nodes not found`);
+            console.error(`[TopologyRenderer] Cannot link: one or both nodes not found`, nodeA, nodeB);
             return;
         }
 

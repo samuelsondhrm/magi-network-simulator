@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"magi/core"
 	"magi/event"
+	"magi/layer2"
 	"magi/layer3"
 	"magi/layer7"
 	"net/http"
@@ -173,6 +174,8 @@ func (api *APIServer) handleCreate(w http.ResponseWriter, r *http.Request) {
 		layer7.RegisterHostCommands(node.(*layer3.Host))
 	case string(core.NodeTypeRouter):
 		node = layer3.NewRouter(req.Name, api.bus)
+	case string(core.NodeTypeSwitch):
+		node = layer2.NewSwitch(req.Name, api.bus)
 	default:
 		errorResponse(w, http.StatusBadRequest, fmt.Sprintf("unknown type '%s'", req.Type))
 		return
