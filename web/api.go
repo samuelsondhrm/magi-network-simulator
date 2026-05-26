@@ -8,6 +8,7 @@ import (
 	"magi/layer2"
 	"magi/layer3"
 	"magi/layer7"
+	"magi/utils"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ func (api *APIServer) RegisterRoutes() {
 	http.HandleFunc("/api/topology/unlink", api.handleUnlink)
 	http.HandleFunc("/api/topology/delete", api.handleDelete)
 	http.HandleFunc("/api/topology/position", api.handlePosition)
+	http.HandleFunc("/api/topology/load", api.handleLoad)
+	http.HandleFunc("/api/topology/save", api.handleSave)
+	http.HandleFunc("/api/topology/link-delay", api.handleLinkDelay)
 	http.HandleFunc("/api/command", api.handleCommand)
 }
 
@@ -466,6 +470,89 @@ func (api *APIServer) handlePosition(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ─── POST /api/topology/load ──────────────────────────────────────────────
+
+func (api *APIServer) handleLoad(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Filename == "" {
+		errorResponse(w, http.StatusBadRequest, "filename is required")
+		return
+	}
+
+	// Clear current nodes and links first to avoid duplicates/leftovers
+	api.sim.Clear()
+
+	// Load new topology
+	if err := utils.LoadTopology(req.Filename, api.sim); err != nil {
+		errorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Register commands for host nodes
+	for _, n := range api.sim.AllNodes() {
+		if h, ok := n.(*layer3.Host); ok {
+			layer7.RegisterHostCommands(h)
+		}
+	}
+
+	// Spawn goroutines for newly loaded nodes
+	for _, node := range api.sim.AllNodes() {
+		go node.Run()
+	}
+
+	api.publishTopologyChange("load", req.Filename, "topology")
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "loaded", "file": req.Filename})
+}
+
+// ─── POST /api/topology/save ──────────────────────────────────────────────
+
+func (api *APIServer) handleSave(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Filename == "" {
+		errorResponse(w, http.StatusBadRequest, "filename is required")
+		return
+	}
+
+	if err := utils.SaveTopology(req.Filename, api.sim); err != nil {
+		errorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "saved", "file": req.Filename})
+}
+
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
@@ -513,4 +600,47 @@ func (api *APIServer) publishTopologyChange(action, target, detail string) {
 		Layer:   0,
 		Summary: fmt.Sprintf("[API] Topology %s: %s (%s)", action, target, detail),
 	})
+}
+
+func (api *APIServer) handleLinkDelay(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		EndpointA string `json:"endpoint_a"`
+		EndpointB string `json:"endpoint_b"`
+		Delay     int    `json:"delay"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	if req.EndpointA == "" || req.EndpointB == "" {
+		errorResponse(w, http.StatusBadRequest, "both endpoints are required")
+		return
+	}
+
+	link := api.sim.GetLink(req.EndpointA, req.EndpointB)
+	if link == nil {
+		errorResponse(w, http.StatusNotFound, "link not found")
+		return
+	}
+	link.DelayMs = req.Delay
+
+	api.sim.RemovePendingLink(req.EndpointA, req.EndpointB)
+	api.sim.AddPendingLink(core.PendingLink{
+		EndpointA: req.EndpointA,
+		EndpointB: req.EndpointB,
+		DelayMs:   req.Delay,
+	})
+
+	api.publishTopologyChange("link-delay", req.EndpointA, req.EndpointB)
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "updated"})
 }

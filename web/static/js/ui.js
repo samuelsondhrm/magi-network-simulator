@@ -36,6 +36,24 @@ const ui = {
                 }
             });
         }
+
+        // Keyboard shortcuts
+        window.addEventListener('keydown', (e) => {
+            if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') {
+                return;
+            }
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                if (TopologyRenderer.selectedNode) {
+                    this.deleteNode(TopologyRenderer.selectedNode);
+                }
+            } else if (e.key.toLowerCase() === 'v') {
+                this.setTool('select');
+            } else if (e.key.toLowerCase() === 'l') {
+                this.setTool('link');
+            } else if (e.key.toLowerCase() === 'd') {
+                this.setTool('delete');
+            }
+        });
     },
 
     loadTopology(topology) {
@@ -45,6 +63,7 @@ const ui = {
         // Clear existing
         Object.keys(TopologyRenderer.links).forEach(key => TopologyRenderer.removeLink(key));
         Object.keys(TopologyRenderer.nodes).forEach(name => TopologyRenderer.removeNode(name));
+        TopologyRenderer.ipToNode = {};
 
         // Add nodes
         nodes.forEach(node => TopologyRenderer.addNode(node));
@@ -91,7 +110,29 @@ const ui = {
                         TopologyRenderer.zoomReset();
                         break;
                     case 'save':
-                        window.open(`${api.baseUrl}/api/topology`, '_blank');
+                        const fname = prompt('Save as filename:', 'topology.json');
+                        if (fname) {
+                            api.saveTopology(fname).then(() => {
+                                this.showOutputModal('Save Topology', `Topology saved successfully to ${fname}`);
+                            }).catch(err => {
+                                this.showOutputModal('Save Failed', 'Save failed: ' + err.message);
+                            });
+                        }
+                        break;
+                    case 'load': {
+                        const file = prompt('Load topology file:', 'topology.json');
+                        if (!file) break;
+                        api.loadTopology(file)
+                            .then(() => {
+                                this.showToast('✅ Loaded', `Topology loaded from ${file}`);
+                            })
+                            .catch(err => {
+                                this.showToast('❌ Load Failed', err.message);
+                            });
+                        break;
+                    }
+                    case 'replay':
+                        this.replayLastCapture();
                         break;
                 }
             }
@@ -113,7 +154,7 @@ const ui = {
 
         api.createNode(type, name).catch(err => {
             console.error('[UI] Failed to create node:', err);
-            alert('Failed to create node: ' + err.message);
+            this.showOutputModal('Error', 'Failed to create node: ' + err.message);
         });
     },
 
@@ -340,11 +381,11 @@ const ui = {
         if (this.currentTool === 'link') {
             if (!this.linkSource) {
                 this.linkSource = name;
-                alert(`Selected "${name}" as source node. Now click another node to connect them.`);
+                this.showOutputModal('Link Nodes', `Selected "${name}" as source node. Now click another node to connect them.`);
             } else {
                 const target = name;
                 if (this.linkSource === target) {
-                    alert("Cannot link a node to itself.");
+                    this.showOutputModal('Error', "Cannot link a node to itself.");
                     this.linkSource = null;
                     return;
                 }
@@ -375,10 +416,12 @@ const ui = {
                     this.setTool('select');
                 }).catch(err => {
                     console.error('[UI] Failed to create link:', err);
-                    alert('Failed to create link: ' + err.message);
+                    this.showOutputModal('Error', 'Failed to create link: ' + err.message);
                     this.linkSource = null;
                 });
             }
+        } else if (this.currentTool === 'delete') {
+            this.deleteNode(name);
         } else {
             TopologyRenderer.selectNode(name);
         }
@@ -416,7 +459,8 @@ const ui = {
             `;
             menu.innerHTML = menuHtml;
         } else if (type === 'link') {
-            const [epA, epB] = data.key.split('|');
+            const epA = data.epA || data.key.split('|')[0];
+            const epB = data.epB || data.key.split('|')[1];
             menu.innerHTML = `
                 <div class="context-menu-item" data-action="configure-delay" data-epa="${epA}" data-epb="${epB}">Configure Delay</div>
                 <div class="context-menu-separator"></div>
@@ -459,9 +503,28 @@ const ui = {
                     case 'delete':
                         this.deleteNode(name);
                         break;
-                    case 'configure-delay':
-                        alert('Configure delay not implemented');
+                    case 'configure-delay': {
+                        const currentLink = TopologyRenderer.links[
+                            Object.keys(TopologyRenderer.links).find(k => {
+                                const l = TopologyRenderer.links[k];
+                                return (l.epA === epA && l.epB === epB) || (l.epA === epB && l.epB === epA);
+                            })
+                        ];
+                        const currentDelay = currentLink?.delayLabel?.text()?.replace('ms','') || '10';
+                        const newDelay = prompt(`Set propagation delay for link ${epA} ↔ ${epB} (ms):`, currentDelay);
+                        if (newDelay === null) break;
+                        const delayVal = parseInt(newDelay, 10);
+                        if (isNaN(delayVal) || delayVal < 0) {
+                            this.showToast('❌ Invalid delay', 'Must be a non-negative number');
+                            break;
+                        }
+                        api.updateLinkDelay(epA, epB, delayVal).then(() => {
+                            this.showToast('✅ Delay Updated', `${epA} ↔ ${epB} → ${delayVal}ms`);
+                        }).catch(err => {
+                            this.showToast('❌ Error', err.message);
+                        });
                         break;
+                    }
                     case 'delete-link':
                         this.removeLink(epA, epB);
                         break;
@@ -477,7 +540,10 @@ const ui = {
     },
 
     showLinkMenu(key, x, y) {
-        this.showContextMenu({ clientX: x, clientY: y }, 'link', { key });
+        const linkData = TopologyRenderer.links[key] || {};
+        const epA = linkData.epA || key.split('|')[0];
+        const epB = linkData.epB || key.split('|')[1];
+        this.showContextMenu({ clientX: x, clientY: y }, 'link', { key, epA, epB });
     },
 
     hideContextMenu() {
@@ -489,11 +555,20 @@ const ui = {
         const target = prompt('Enter target IP:');
         if (!target) return;
 
+        // Switch to Events tab so user sees live event log during ping
+        const eventsTab = document.querySelector('[data-panel="events"]');
+        if (eventsTab) eventsTab.click();
+
+        WSClient.startCapture();
+
         api.sendCommand(name, `ping ${target}`).then(result => {
-            this.showOutputModal(`Ping ${target} from ${name}`, result.output || JSON.stringify(result));
+            WSClient.stopCapture();
+            this.showToast(`📡 Ping ${target} from ${name}`, result.output || 'No output');
+            const replayBtn = document.getElementById('btn-replay');
+            if (replayBtn) replayBtn.style.display = 'inline-flex';
         }).catch(err => {
-            console.error('[UI] Ping failed:', err);
-            this.showOutputModal('Error', 'Ping failed: ' + err.message);
+            WSClient.stopCapture();
+            this.showToast('❌ Ping Failed', err.message);
         });
     },
 
@@ -501,11 +576,19 @@ const ui = {
         const target = prompt('Enter target IP:');
         if (!target) return;
 
+        const eventsTab = document.querySelector('[data-panel="events"]');
+        if (eventsTab) eventsTab.click();
+
+        WSClient.startCapture();
+
         api.sendCommand(name, `traceroute ${target}`).then(result => {
-            this.showOutputModal(`Traceroute ${target} from ${name}`, result.output || JSON.stringify(result));
+            WSClient.stopCapture();
+            this.showToast(`🔍 Traceroute ${target} from ${name}`, result.output || 'No output');
+            const replayBtn = document.getElementById('btn-replay');
+            if (replayBtn) replayBtn.style.display = 'inline-flex';
         }).catch(err => {
-            console.error('[UI] Traceroute failed:', err);
-            this.showOutputModal('Error', 'Traceroute failed: ' + err.message);
+            WSClient.stopCapture();
+            this.showToast('❌ Traceroute Failed', err.message);
         });
     },
 
@@ -523,7 +606,7 @@ const ui = {
 
         api.deleteNode(name).catch(err => {
             console.error('[UI] Failed to delete node:', err);
-            alert('Failed to delete node: ' + err.message);
+            this.showOutputModal('Error', 'Failed to delete node: ' + err.message);
         });
     },
 
@@ -532,7 +615,7 @@ const ui = {
 
         api.removeLink(epA, epB).catch(err => {
             console.error('[UI] Failed to remove link:', err);
-            alert('Failed to remove link: ' + err.message);
+            this.showOutputModal('Error', 'Failed to remove link: ' + err.message);
         });
     },
 
@@ -573,6 +656,35 @@ const ui = {
     hideOutputModal() {
         const modal = document.getElementById('output-modal');
         if (modal) modal.style.display = 'none';
+    },
+
+    showToast(title, message, duration = 6000) {
+        let container = document.getElementById('toast-container');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'toast-container';
+            document.body.appendChild(container);
+        }
+        const toast = document.createElement('div');
+        toast.className = 'toast-item';
+        toast.innerHTML = `<div class="toast-title">${title}</div><div class="toast-body">${message}</div>`;
+        container.appendChild(toast);
+        setTimeout(() => {
+            toast.style.opacity = '0';
+            setTimeout(() => toast.remove(), 400);
+        }, duration);
+    },
+
+    replayLastCapture() {
+        const events = WSClient.capturedEvents;
+        if (!events || events.length === 0) {
+            this.showToast('Replay', 'No captured events to replay.');
+            return;
+        }
+        events.forEach((evt, i) => {
+            setTimeout(() => PacketAnimator.animatePacket(evt), i * 900);
+        });
+        this.showToast('▶ Replaying', `Replaying ${events.length} packet events...`, 3000);
     },
 };
 

@@ -1,44 +1,89 @@
 {
-  "hosts": [
-    {
-      "name": "H1",
-      "ip_address": "192.168.1.10/24",
-      "default_gateway": "192.168.1.1"
-    },
-    {
-      "name": "H2",
-      "ip_address": "10.0.0.5/8",
-      "default_gateway": "10.0.0.1"
-    }
-  ],
-  "switches": [
-    {
-      "name": "SW1",
-      "num_ports": 24,
-      "vlans": [
-        { "port": 1,  "mode": "access", "vlan_id": 10 },
-        { "port": 2,  "mode": "access", "vlan_id": 10 },
-        { "port": 24, "mode": "trunk" }
-      ]
-    }
-  ],
-  "routers": [
-    {
-      "name": "R1",
-      "interfaces": [
-        { "port": 1, "ip_address": "192.168.1.1/24" },
-        { "port": 2, "ip_address": "10.0.0.1/8" }
-      ],
-      "routing_table": [
-        { "destination": "192.168.1.0/24", "next_hop": "", "interface": 1 },
-        { "destination": "10.0.0.0/8",     "next_hop": "", "interface": 2 }
-      ]
-    }
-  ],
-  "links": [
-    { "endpoints": ["H1",     "SW1:1"],  "delay": 10 },
-    { "endpoints": ["H2",     "SW1:2"],  "delay": 10 },
-    { "endpoints": ["SW1:24", "R1:1"],   "delay": 5  },
-    { "endpoints": ["H2",     "R1:2"],   "delay": 25 }
-  ]
+    "nodes": [
+        {
+            "name": "H1",
+            "type": "host",
+            "meta": {
+                "default_gateway": "192.168.1.1",
+                "ip_address": "192.168.1.10/24"
+            },
+            "position": {
+                "x": 120,
+                "y": 206
+            }
+        },
+        {
+            "name": "H2",
+            "type": "host",
+            "meta": {
+                "default_gateway": "10.0.0.1",
+                "ip_address": "10.0.0.5/8"
+            },
+            "position": {
+                "x": 1104,
+                "y": 200
+            }
+        },
+        {
+            "name": "SW1",
+            "type": "switch",
+            "meta": {
+                "num_ports": "24"
+            },
+            "position": {
+                "x": 402,
+                "y": 185
+            }
+        },
+        {
+            "name": "R1",
+            "type": "router",
+            "meta": {},
+            "position": {
+                "x": 757,
+                "y": 199
+            },
+            "interfaces": [
+                {
+                    "name": "port 2",
+                    "ip": "10.0.0.1",
+                    "netmask": "255.0.0.0"
+                },
+                {
+                    "name": "port 1",
+                    "ip": "192.168.1.1",
+                    "netmask": "255.255.255.0"
+                }
+            ],
+            "routes": [
+                {
+                    "destination": "192.168.1.0/24",
+                    "gateway": "",
+                    "interface": "port 1"
+                },
+                {
+                    "destination": "10.0.0.0/8",
+                    "gateway": "",
+                    "interface": "port 2"
+                }
+            ]
+        }
+    ],
+    "links": [
+        {
+            "endpoint_a": "H1",
+            "endpoint_b": "SW1:1",
+            "delay_ms": 10
+        },
+        {
+            "endpoint_a": "SW1:24",
+            "endpoint_b": "R1:1",
+            "delay_ms": 5
+        },
+        {
+            "endpoint_a": "H2",
+            "endpoint_b": "R1:2",
+            "delay_ms": 25
+        }
+    ]
 }

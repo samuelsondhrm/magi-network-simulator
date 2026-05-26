@@ -6,6 +6,7 @@ const TopologyRenderer = {
     links: {},
     selectedNode: null,
     scale: 1,
+    ipToNode: {},
 
     init(containerId) { 
         const container = document.getElementById(containerId);
@@ -199,6 +200,20 @@ const TopologyRenderer = {
 
         this.layer.add(group);
         this.nodes[name] = group;
+
+        // Build IP lookup
+        if (!this.ipToNode) {
+            this.ipToNode = {};
+        }
+        const ip = nodeData.meta?.ip_address?.split('/')[0];
+        if (ip) this.ipToNode[ip] = name;
+        if (nodeData.interfaces) {
+            nodeData.interfaces.forEach(iface => {
+                const ifaceIp = iface.ip?.split('/')[0];
+                if (ifaceIp) this.ipToNode[ifaceIp] = name;
+            });
+        }
+
         this.layer.draw();
     },
 
@@ -262,13 +277,21 @@ const TopologyRenderer = {
             }
         });
 
+        hitLine.on('click', (e) => {
+            e.cancelBubble = true;
+            if (typeof ui !== 'undefined' && ui.currentTool === 'delete') {
+                const [epA, epB] = key.split('|');
+                ui.removeLink(epA, epB);
+            }
+        });
+
         this.layer.add(line);
         this.layer.add(delayLabel);
         this.layer.add(hitLine);
 
         this._updateLinkPosition(line, delayLabel, hitLine, groupA, groupB);
 
-        this.links[key] = { line, delayLabel, hitLine, nodeA, nodeB };
+        this.links[key] = { line, delayLabel, hitLine, nodeA, nodeB, epA, epB };
 
         if (!groupA.links) groupA.links = [];
         if (!groupB.links) groupB.links = [];
@@ -351,6 +374,15 @@ const TopologyRenderer = {
         const linkKeys = group.links ? [...group.links] : [];
         for (const key of linkKeys) {
             this.removeLink(key);
+        }
+
+        // Clean up IP lookup entries
+        if (this.ipToNode) {
+            Object.keys(this.ipToNode).forEach(ip => {
+                if (this.ipToNode[ip] === name) {
+                    delete this.ipToNode[ip];
+                }
+            });
         }
 
         group.destroy();
