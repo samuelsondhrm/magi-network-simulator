@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MAGI Network Simulator</title>
-    <link rel="stylesheet" href="css/dashboard.css">
+    <link rel="stylesheet" href="css/dashboard.css?v=3">
 </head>
 <body>
     <div id="app">
@@ -142,12 +142,23 @@
         <div class="context-menu-item" data-action="delete">Delete</div>
     </div>
     
+    <!-- Custom Output Modal -->
+    <div id="output-modal" class="modal" style="display: none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <span class="modal-title" id="modal-title-text">Command Output</span>
+                <span class="modal-close" id="modal-close-btn">&times;</span>
+            </div>
+            <pre class="modal-body" id="modal-body-text"></pre>
+        </div>
+    </div>
+
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/konva@9.2.0/konva.min.js"></script>
     <script src="js/api.js"></script>
     <script src="js/websocket.js"></script>
     <script src="js/topology.js"></script>
     <script src="js/packets.js"></script>
-    <script src="js/ui.js"></script>
+    <script src="js/ui.js?v=3"></script>
 </body>
 </html>

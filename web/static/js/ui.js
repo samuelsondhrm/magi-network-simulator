@@ -22,6 +22,20 @@ const ui = {
         window.addEventListener('click', () => {
             this.hideContextMenu();
         });
+
+        // Bind custom modal event listeners
+        const closeBtn = document.getElementById('modal-close-btn');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', () => this.hideOutputModal());
+        }
+        const modal = document.getElementById('output-modal');
+        if (modal) {
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) {
+                    this.hideOutputModal();
+                }
+            });
+        }
     },
 
     loadTopology(topology) {
@@ -300,12 +314,12 @@ const ui = {
                     this.showRoutes(name);
                 } else if (action === 'arp') {
                     api.sendCommand(name, 'arp').then(result => {
-                        alert(result.output || JSON.stringify(result));
-                    }).catch(err => alert('ARP failed: ' + err.message));
+                        this.showOutputModal(`ARP Cache - ${name}`, result.output || JSON.stringify(result));
+                    }).catch(err => this.showOutputModal('Error', 'ARP failed: ' + err.message));
                 } else if (action === 'mac') {
                     api.sendCommand(name, 'mac').then(result => {
-                        alert(result.output || JSON.stringify(result));
-                    }).catch(err => alert('MAC table failed: ' + err.message));
+                        this.showOutputModal(`MAC Address Table - ${name}`, result.output || JSON.stringify(result));
+                    }).catch(err => this.showOutputModal('Error', 'MAC table failed: ' + err.message));
                 }
             });
         });
@@ -434,13 +448,13 @@ const ui = {
                         break;
                     case 'arp':
                         api.sendCommand(name, 'arp').then(result => {
-                            alert(result.output || JSON.stringify(result));
-                        }).catch(err => alert('ARP failed: ' + err.message));
+                            this.showOutputModal(`ARP Cache - ${name}`, result.output || JSON.stringify(result));
+                        }).catch(err => this.showOutputModal('Error', 'ARP failed: ' + err.message));
                         break;
                     case 'mac':
                         api.sendCommand(name, 'mac').then(result => {
-                            alert(result.output || JSON.stringify(result));
-                        }).catch(err => alert('MAC table failed: ' + err.message));
+                            this.showOutputModal(`MAC Address Table - ${name}`, result.output || JSON.stringify(result));
+                        }).catch(err => this.showOutputModal('Error', 'MAC table failed: ' + err.message));
                         break;
                     case 'delete':
                         this.deleteNode(name);
@@ -476,10 +490,10 @@ const ui = {
         if (!target) return;
 
         api.sendCommand(name, `ping ${target}`).then(result => {
-            alert(result.output || JSON.stringify(result));
+            this.showOutputModal(`Ping ${target} from ${name}`, result.output || JSON.stringify(result));
         }).catch(err => {
             console.error('[UI] Ping failed:', err);
-            alert('Ping failed: ' + err.message);
+            this.showOutputModal('Error', 'Ping failed: ' + err.message);
         });
     },
 
@@ -488,19 +502,19 @@ const ui = {
         if (!target) return;
 
         api.sendCommand(name, `traceroute ${target}`).then(result => {
-            alert(result.output || JSON.stringify(result));
+            this.showOutputModal(`Traceroute ${target} from ${name}`, result.output || JSON.stringify(result));
         }).catch(err => {
             console.error('[UI] Traceroute failed:', err);
-            alert('Traceroute failed: ' + err.message);
+            this.showOutputModal('Error', 'Traceroute failed: ' + err.message);
         });
     },
 
     showRoutes(name) {
         api.sendCommand(name, 'route').then(result => {
-            alert(result.output || JSON.stringify(result));
+            this.showOutputModal(`Routing Table - ${name}`, result.output || JSON.stringify(result));
         }).catch(err => {
             console.error('[UI] Show routes failed:', err);
-            alert('Show routes failed: ' + err.message);
+            this.showOutputModal('Error', 'Show routes failed: ' + err.message);
         });
     },
 
@@ -541,6 +555,24 @@ const ui = {
         }).catch(err => {
             console.error('[UI] Failed to update status bar:', err);
         });
+    },
+
+    showOutputModal(title, contentText) {
+        const modal = document.getElementById('output-modal');
+        const titleText = document.getElementById('modal-title-text');
+        const bodyText = document.getElementById('modal-body-text');
+        if (!modal || !titleText || !bodyText) {
+            alert(contentText);
+            return;
+        }
+        titleText.textContent = title;
+        bodyText.textContent = contentText;
+        modal.style.display = 'flex';
+    },
+
+    hideOutputModal() {
+        const modal = document.getElementById('output-modal');
+        if (modal) modal.style.display = 'none';
     },
 };
 
