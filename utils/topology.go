@@ -117,85 +117,232 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		return fmt.Errorf("topology: cannot read '%s': %w", filename, err)
 	}
 
-	var tf TopologyFile
-	if err := json.Unmarshal(data, &tf); err != nil {
+	// Raw struct to detect formats
+	type rawTopology struct {
+		Hosts    []HostConfig   `json:"hosts"`
+		Switches []SwitchConfig `json:"switches"`
+		Routers  []RouterConfig `json:"routers"`
+		
+		// Alt Format (UI export format)
+		Nodes []struct {
+			Name       string            `json:"name"`
+			Type       string            `json:"type"`
+			Meta       map[string]string `json:"meta"`
+			Interfaces []struct {
+				Name    string `json:"name"`
+				IP      string `json:"ip"`
+				Netmask string `json:"netmask"`
+			} `json:"interfaces"`
+			Routes []struct {
+				Destination string `json:"destination"`
+				Gateway     string `json:"gateway"`
+				Interface   string `json:"interface"`
+			} `json:"routes"`
+		} `json:"nodes"`
+
+		Links []json.RawMessage `json:"links"`
+	}
+
+	var raw rawTopology
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("topology: invalid JSON in '%s': %w", filename, err)
 	}
 
 	bus := sim.Bus // may be nil if called before bus is attached
 
-	// Hosts
-	for _, h := range tf.Hosts {
-		if h.Name == "" {
-			return fmt.Errorf("topology: host entry missing 'name' field")
+	var numHosts, numSwitches, numRouters, numLinks int
+
+	if len(raw.Nodes) > 0 {
+		// Load from Alt Format (UI export format)
+		for _, n := range raw.Nodes {
+			if n.Name == "" {
+				return fmt.Errorf("topology: node entry missing 'name' field")
+			}
+			switch strings.ToLower(n.Type) {
+			case "host":
+				ip := n.Meta["ip_address"]
+				gateway := n.Meta["default_gateway"]
+				node := layer3.NewHost(n.Name, ip, gateway, bus)
+				sim.AddNode(node)
+				getOrCreateInterface(node, 1)
+				numHosts++
+				fmt.Printf("[Topology] Host '%s' loaded (IP: %s, GW: %s)\n", n.Name, ip, gateway)
+
+			case "switch":
+				swNode := layer2.NewSwitch(n.Name, bus)
+				numPorts := 24
+				if npStr, ok := n.Meta["num_ports"]; ok {
+					fmt.Sscanf(npStr, "%d", &numPorts)
+				}
+				swNode.Base().Meta["num_ports"] = fmt.Sprintf("%d", numPorts)
+				sim.AddNode(swNode)
+				numSwitches++
+				fmt.Printf("[Topology] Switch '%s' loaded (%d ports)\n", n.Name, numPorts)
+
+			case "router":
+				router := layer3.NewRouter(n.Name, bus)
+
+				// Set IP addresses on each router interface
+				for _, ri := range n.Interfaces {
+					var port int
+					if strings.HasPrefix(ri.Name, "port ") {
+						fmt.Sscanf(ri.Name, "port %d", &port)
+					} else {
+						fmt.Sscanf(ri.Name, "%d", &port)
+					}
+					if port == 0 {
+						port = 1
+					}
+					iface := getOrCreateInterface(router, port)
+					iface.IPAddress = ri.IP
+					iface.SubnetMask = ri.Netmask
+				}
+
+				// Populate routing table
+				for _, rt := range n.Routes {
+					pfxLen := parsePrefixLen(rt.Destination)
+					var port int
+					if strings.HasPrefix(rt.Interface, "port ") {
+						fmt.Sscanf(rt.Interface, "port %d", &port)
+					} else {
+						fmt.Sscanf(rt.Interface, "%d", &port)
+					}
+					if port == 0 {
+						port = 1
+					}
+					router.AddRoute(rt.Destination, pfxLen, rt.Gateway, port)
+				}
+
+				// Add directly-connected routes for each interface if not present
+				for _, ri := range n.Interfaces {
+					var port int
+					if strings.HasPrefix(ri.Name, "port ") {
+						fmt.Sscanf(ri.Name, "port %d", &port)
+					} else {
+						fmt.Sscanf(ri.Name, "%d", &port)
+					}
+					if port == 0 {
+						port = 1
+					}
+					cidr := fmt.Sprintf("%s/%d", ri.IP, maskToPrefixLen(ri.Netmask))
+					found := false
+					for _, entry := range router.RoutingTable {
+						if entry.DestNetwork == cidr && entry.OutInterface == port {
+							found = true
+							break
+						}
+					}
+					if !found && ri.IP != "" && ri.Netmask != "" {
+						netAddr, pfxLen := networkFromCIDR(cidr)
+						if netAddr != "" {
+							router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", port)
+						}
+					}
+				}
+
+				sim.AddNode(router)
+				numRouters++
+				fmt.Printf("[Topology] Router '%s' loaded (%d interfaces, %d routes)\n",
+					router.GetName(), len(n.Interfaces), len(router.RoutingTable))
+			}
 		}
-		node := layer3.NewHost(h.Name, h.IPAddress, h.DefaultGateway, bus)
-		sim.AddNode(node)
-		// Hosts always use port 1 — create the interface eagerly so links can wire it.
-		getOrCreateInterface(node, 1)
-		fmt.Printf("[Topology] Host '%s' loaded (IP: %s, GW: %s)\n",
-			h.Name, h.IPAddress, h.DefaultGateway)
+	} else {
+		// Load from original formats
+		// Hosts
+		for _, h := range raw.Hosts {
+			if h.Name == "" {
+				return fmt.Errorf("topology: host entry missing 'name' field")
+			}
+			node := layer3.NewHost(h.Name, h.IPAddress, h.DefaultGateway, bus)
+			sim.AddNode(node)
+			getOrCreateInterface(node, 1)
+			numHosts++
+			fmt.Printf("[Topology] Host '%s' loaded (IP: %s, GW: %s)\n",
+				h.Name, h.IPAddress, h.DefaultGateway)
+		}
+
+		// Switches
+		for _, sw := range raw.Switches {
+			if sw.Name == "" {
+				return fmt.Errorf("topology: switch entry missing 'name' field")
+			}
+			swNode := layer2.NewSwitch(sw.Name, bus)
+			swNode.Base().Meta["num_ports"] = fmt.Sprintf("%d", sw.NumPorts)
+			for _, v := range sw.VLANs {
+				vlanID := 1
+				if v.VLANID != nil {
+					vlanID = *v.VLANID
+				}
+				swNode.ConfigurePort(v.Port, v.Mode, vlanID)
+			}
+			sim.AddNode(swNode)
+			numSwitches++
+			fmt.Printf("[Topology] Switch '%s' loaded (%d ports)\n", sw.Name, sw.NumPorts)
+		}
+
+		// Routers
+		for _, r := range raw.Routers {
+			if r.Name == "" {
+				return fmt.Errorf("topology: router entry missing 'name' field")
+			}
+			router := layer3.NewRouter(r.Name, bus)
+
+			for _, ri := range r.Interfaces {
+				iface := getOrCreateInterface(router, ri.Port)
+				ip, mask := splitCIDRUtil(ri.IPAddress)
+				iface.IPAddress = ip
+				if mask != "" {
+					pfxLen := parsePrefixLen(ri.IPAddress)
+					iface.SubnetMask = prefixLenToMaskStr(pfxLen)
+				}
+			}
+
+			for _, rt := range r.RoutingTable {
+				pfxLen := parsePrefixLen(rt.Destination)
+				router.AddRoute(rt.Destination, pfxLen, rt.NextHop, rt.Interface)
+			}
+
+			for _, ri := range r.Interfaces {
+				netAddr, pfxLen := networkFromCIDR(ri.IPAddress)
+				if netAddr != "" {
+					router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", ri.Port)
+				}
+			}
+
+			sim.AddNode(router)
+			numRouters++
+			fmt.Printf("[Topology] Router '%s' loaded (%d interfaces, %d routes)\n",
+				r.Name, len(r.Interfaces), len(router.RoutingTable))
+		}
 	}
 
-	// Switches
-	for _, sw := range tf.Switches {
-		if sw.Name == "" {
-			return fmt.Errorf("topology: switch entry missing 'name' field")
-		}
-		swNode := layer2.NewSwitch(sw.Name, bus)
-		swNode.Base().Meta["num_ports"] = fmt.Sprintf("%d", sw.NumPorts)
-		// Apply VLAN config to each port
-		for _, v := range sw.VLANs {
-			vlanID := 1
-			if v.VLANID != nil {
-				vlanID = *v.VLANID
+	// Links
+	for _, rawLink := range raw.Links {
+		var epA, epB string
+		var delay int
+
+		// Try original format
+		var lc LinkConfig
+		if err := json.Unmarshal(rawLink, &lc); err == nil && len(lc.Endpoints) == 2 && lc.Endpoints[0] != "" {
+			epA, epB = lc.Endpoints[0], lc.Endpoints[1]
+			delay = lc.Delay
+		} else {
+			// Try alt format
+			var al struct {
+				EndpointA string `json:"endpoint_a"`
+				EndpointB string `json:"endpoint_b"`
+				DelayMs   int    `json:"delay_ms"`
 			}
-			swNode.ConfigurePort(v.Port, v.Mode, vlanID)
-		}
-		sim.AddNode(swNode)
-		fmt.Printf("[Topology] Switch '%s' loaded (%d ports)\n", sw.Name, sw.NumPorts)
-	}
-
-	// Routers — create real layer3.Router with routing table and interface IPs
-	for _, r := range tf.Routers {
-		if r.Name == "" {
-			return fmt.Errorf("topology: router entry missing 'name' field")
-		}
-		router := layer3.NewRouter(r.Name, bus)
-
-		// Set IP addresses on each router interface
-		for _, ri := range r.Interfaces {
-			iface := getOrCreateInterface(router, ri.Port)
-			ip, mask := splitCIDRUtil(ri.IPAddress)
-			iface.IPAddress = ip
-			if mask != "" {
-				pfxLen := parsePrefixLen(ri.IPAddress)
-				iface.SubnetMask = prefixLenToMaskStr(pfxLen)
+			if err := json.Unmarshal(rawLink, &al); err == nil && al.EndpointA != "" {
+				epA, epB = al.EndpointA, al.EndpointB
+				delay = al.DelayMs
 			}
 		}
 
-		// Populate routing table from JSON
-		for _, rt := range r.RoutingTable {
-			pfxLen := parsePrefixLen(rt.Destination)
-			router.AddRoute(rt.Destination, pfxLen, rt.NextHop, rt.Interface)
+		if epA == "" || epB == "" {
+			continue // skip invalid link
 		}
 
-		// Add directly-connected routes for each interface
-		for _, ri := range r.Interfaces {
-			netAddr, pfxLen := networkFromCIDR(ri.IPAddress)
-			if netAddr != "" {
-				router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", ri.Port)
-			}
-		}
-
-		sim.AddNode(router)
-		fmt.Printf("[Topology] Router '%s' loaded (%d interfaces, %d routes)\n",
-			r.Name, len(r.Interfaces), len(r.RoutingTable)+len(r.Interfaces))
-	}
-
-	// Links — materialise into real core.Interface + core.Link objects
-	for _, lk := range tf.Links {
-		epA, epB := lk.Endpoints[0], lk.Endpoints[1]
 		nodeNameA, portA := parseEndpoint(epA)
 		nodeNameB, portB := parseEndpoint(epB)
 
@@ -210,15 +357,16 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 
 		ifaceA := getOrCreateInterface(nodeA, portA)
 		ifaceB := getOrCreateInterface(nodeB, portB)
-		link := core.NewLink(ifaceA, ifaceB, lk.Delay)
+		link := core.NewLink(ifaceA, ifaceB, delay)
 
 		sim.AddLink(epA, epB, link)
-		sim.AddPendingLink(core.PendingLink{EndpointA: epA, EndpointB: epB, DelayMs: lk.Delay})
-		fmt.Printf("[Topology] Link %s <-> %s (delay=%dms)\n", epA, epB, lk.Delay)
+		sim.AddPendingLink(core.PendingLink{EndpointA: epA, EndpointB: epB, DelayMs: delay})
+		numLinks++
+		fmt.Printf("[Topology] Link %s <-> %s (delay=%dms)\n", epA, epB, delay)
 	}
 
 	fmt.Printf("[Topology] Loaded '%s': %d hosts, %d switches, %d routers, %d links\n",
-		filename, len(tf.Hosts), len(tf.Switches), len(tf.Routers), len(tf.Links))
+		filename, numHosts, numSwitches, numRouters, numLinks)
 	return nil
 }
 
