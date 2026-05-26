@@ -28,6 +28,10 @@ const PacketAnimator = {
         const sourceNode = TopologyRenderer.nodes[fromName];
         const destNode = TopologyRenderer.nodes[toName];
 
+        // Increment packet counter in status bar
+        const countEl = document.getElementById('packet-count');
+        if (countEl) countEl.textContent = parseInt(countEl.textContent || '0') + 1;
+
         let color;
         const upperType = (type || '').toUpperCase();
         if (upperType.startsWith('ARP') || upperType === 'PACKET_SENT') {

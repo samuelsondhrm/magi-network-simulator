@@ -1,6 +1,17 @@
 const WSClient = {
     ws: null,
     reconnectInterval: 3000,
+    capturedEvents: [],
+    isCapturing: false,
+
+    startCapture() {
+        this.capturedEvents = [];
+        this.isCapturing = true;
+    },
+
+    stopCapture() {
+        this.isCapturing = false;
+    },
 
     connect() {
         this.ws = new WebSocket('ws://localhost:8080/ws');
@@ -60,6 +71,9 @@ const WSClient = {
             case 'HTTP_RESPONSE':
                 if (typeof PacketAnimator !== 'undefined' && PacketAnimator.animatePacket) {
                     PacketAnimator.animatePacket(data);
+                    if (this.isCapturing) {
+                        this.capturedEvents.push(data);
+                    }
                 }
                 if (typeof ui !== 'undefined' && ui.addEvent) {
                     ui.addEvent(data);

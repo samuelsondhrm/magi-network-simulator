@@ -277,13 +277,21 @@ const TopologyRenderer = {
             }
         });
 
+        hitLine.on('click', (e) => {
+            e.cancelBubble = true;
+            if (typeof ui !== 'undefined' && ui.currentTool === 'delete') {
+                const [epA, epB] = key.split('|');
+                ui.removeLink(epA, epB);
+            }
+        });
+
         this.layer.add(line);
         this.layer.add(delayLabel);
         this.layer.add(hitLine);
 
         this._updateLinkPosition(line, delayLabel, hitLine, groupA, groupB);
 
-        this.links[key] = { line, delayLabel, hitLine, nodeA, nodeB };
+        this.links[key] = { line, delayLabel, hitLine, nodeA, nodeB, epA, epB };
 
         if (!groupA.links) groupA.links = [];
         if (!groupB.links) groupB.links = [];

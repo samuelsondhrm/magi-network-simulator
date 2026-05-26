@@ -128,6 +128,21 @@ const api = {
         }
     },
 
+    async updateLinkDelay(endpointA, endpointB, delay) {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/topology/link-delay`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ endpoint_a: endpointA, endpoint_b: endpointB, delay })
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (error) {
+            console.error('[API] updateLinkDelay failed:', error);
+            throw error;
+        }
+    },
+
     async sendCommand(target, command) {
         try {
             const response = await fetch(`${this.baseUrl}/api/command`, {
