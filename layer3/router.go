@@ -21,6 +21,7 @@ type Router struct {
 	core.Node
 	RoutingTable []RoutingEntry
 	arpCache     *layer2.ARPCache // Diperlukan untuk Step 5: Resolve next hop MAC
+	vlanCache    map[string]int
 	bus          *event.Bus
 	ripEngine    *rip.Engine
 }
@@ -31,6 +32,7 @@ func NewRouter(name string, bus *event.Bus) *Router {
 		Node:         base,
 		RoutingTable: []RoutingEntry{},
 		arpCache:     layer2.NewARPCache(), // Inisialisasi thread-safe ARP cache
+		vlanCache:    make(map[string]int),
 		bus:          bus,
 	}
 	r.ripEngine = rip.NewEngine(r, bus)
@@ -207,7 +209,7 @@ func (r *Router) HandleReceive(iface *core.Interface, data []byte) {
 
 	switch ethFrame.EtherType {
 	case layer2.EtherTypeARP:
-		r.handleARP(iface, ethFrame.Payload)
+		r.handleARP(iface, ethFrame)
 	case layer2.EtherTypeIPv4:
 		pkt, err := IPPacketFromBytes(ethFrame.Payload)
 		if err != nil {
@@ -290,7 +292,8 @@ func (r *Router) ForwardPacket(inIface *core.Interface, pkt *IPPacket) {
 	mac, found := r.arpCache.Lookup(nextHop)
 	if found {
 		// Step 6 & 7: Enkapsulasi ulang ke EthernetFrame dan kirim
-		r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, pkt.ToBytes())
+		vlanID := r.vlanCache[nextHop] // Ambil VLAN dari memori
+		r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, vlanID, pkt.ToBytes())
 	} else {
 		// Simpan paket di pending queue dan kirim ARP Request
 		r.arpCache.Enqueue(nextHop, pkt.ToBytes())
@@ -339,7 +342,8 @@ func (r *Router) sendICMPError(outIface *core.Interface, destIP string, icmpMsg 
 
 	mac, found := r.arpCache.Lookup(nextHop)
 	if found {
-		r.sendEthernet(routeIface, mac, layer2.EtherTypeIPv4, replyPkt.ToBytes())
+		vlanID := r.vlanCache[nextHop] // Ambil VLAN dari memori
+		r.sendEthernet(routeIface, mac, layer2.EtherTypeIPv4, vlanID, replyPkt.ToBytes())
 	} else {
 		r.arpCache.Enqueue(nextHop, replyPkt.ToBytes())
 		r.sendARPRequest(routeIface, nextHop)
@@ -348,12 +352,12 @@ func (r *Router) sendICMPError(outIface *core.Interface, destIP string, icmpMsg 
 
 // ---- Blok Helper ARP ----
 
-func (r *Router) handleARP(iface *core.Interface, arpPayload []byte) {
-	arpMsg, err := layer2.ARPMessageFromBytes(arpPayload)
+func (r *Router) handleARP(iface *core.Interface, ethFrame *layer2.EthernetFrame) {
+	arpMsg, err := layer2.ARPMessageFromBytes(ethFrame.Payload)
 	if err != nil {
 		return
 	}
-
+	r.vlanCache[arpMsg.SenderIP] = ethFrame.VLANID
 	if arpMsg.Opcode == layer2.ARPRequest {
 		if arpMsg.TargetIP == iface.IPAddress {
 			r.arpCache.Store(arpMsg.SenderIP, arpMsg.SenderMAC)
@@ -364,13 +368,13 @@ func (r *Router) handleARP(iface *core.Interface, arpPayload []byte) {
 				TargetMAC: arpMsg.SenderMAC,
 				TargetIP:  arpMsg.SenderIP,
 			}
-			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeARP, reply.ToBytes())
+			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeARP, ethFrame.VLANID, reply.ToBytes())
 		}
 	} else if arpMsg.Opcode == layer2.ARPReply {
 		r.arpCache.Store(arpMsg.SenderIP, arpMsg.SenderMAC)
 		packets := r.arpCache.Flush(arpMsg.SenderIP)
 		for _, p := range packets {
-			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeIPv4, p)
+			r.sendEthernet(iface, arpMsg.SenderMAC, layer2.EtherTypeIPv4, ethFrame.VLANID, p)
 		}
 	}
 }
@@ -393,14 +397,14 @@ func (r *Router) sendARPRequest(iface *core.Interface, targetIP string) {
 			Summary: fmt.Sprintf("[%s] Memulai ARP Request untuk %s via port %d", r.GetName(), targetIP, iface.Port),
 		})
 	}
-	r.sendEthernet(iface, "ff:ff:ff:ff:ff:ff", layer2.EtherTypeARP, arpReq.ToBytes())
+	r.sendEthernet(iface, "ff:ff:ff:ff:ff:ff", layer2.EtherTypeARP, 0, arpReq.ToBytes())
 }
 
-func (r *Router) sendEthernet(iface *core.Interface, dstMAC string, etherType uint16, payload []byte) {
+func (r *Router) sendEthernet(iface *core.Interface, dstMAC string, etherType uint16, vlanID int, payload []byte) {
 	frame := &layer2.EthernetFrame{
 		DstMAC:    dstMAC,
 		SrcMAC:    iface.MACAddress,
-		VLANID:    0,
+		VLANID:    vlanID,
 		EtherType: etherType,
 		Payload:   payload,
 	}
@@ -475,7 +479,8 @@ func (r *Router) handleLocalICMP(iface *core.Interface, pkt *IPPacket) {
 
 		mac, found := r.arpCache.Lookup(nextHop)
 		if found {
-			r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, replyPkt.ToBytes())
+			vlanID := r.vlanCache[nextHop] // Ambil VLAN dari memori
+			r.sendEthernet(outIface, mac, layer2.EtherTypeIPv4, vlanID, replyPkt.ToBytes())
 		} else {
 			r.arpCache.Enqueue(nextHop, replyPkt.ToBytes())
 			r.sendARPRequest(outIface, nextHop)
