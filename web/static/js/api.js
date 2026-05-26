@@ -43,7 +43,7 @@ const api = {
             const response = await fetch(`${this.baseUrl}/api/topology/link`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ endpointA, endpointB, delay })
+                body: JSON.stringify({ endpoint_a: endpointA, endpoint_b: endpointB, delay })
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             return await response.json();
@@ -58,7 +58,7 @@ const api = {
             const response = await fetch(`${this.baseUrl}/api/topology/unlink`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ endpointA, endpointB })
+                body: JSON.stringify({ endpoint_a: endpointA, endpoint_b: endpointB })
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             return await response.json();
@@ -88,7 +88,7 @@ const api = {
             const response = await fetch(`${this.baseUrl}/api/command`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ target, command })
+                body: JSON.stringify({ node: target, command })
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             return await response.json();
