@@ -10,12 +10,23 @@ const PacketAnimator = {
     animatePacket(eventData) {
         const { from, to, type } = eventData;
 
-        const sourceNode = TopologyRenderer.nodes[from];
-        const destNode = TopologyRenderer.nodes[to];
+        // Resolver: coba nama langsung, fallback ke IP lookup (casing port / IP)
+        const resolve = (id) => {
+            if (!id) return null;
+            const cleanId = id.split(':')[0];
+            if (TopologyRenderer.nodes[cleanId]) return cleanId;
+            const byIP = TopologyRenderer.ipToNode?.[cleanId];
+            if (byIP && TopologyRenderer.nodes[byIP]) return byIP;
+            return null; // BROADCAST, SYSTEM, unknown → skip
+        };
 
-        if (!sourceNode || !destNode) {
-            return;
-        }
+        const fromName = resolve(from);
+        const toName = resolve(to);
+
+        if (!fromName || !toName) return; // skip unannotatable events
+
+        const sourceNode = TopologyRenderer.nodes[fromName];
+        const destNode = TopologyRenderer.nodes[toName];
 
         let color;
         const upperType = (type || '').toUpperCase();

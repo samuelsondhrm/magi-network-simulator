@@ -45,6 +45,7 @@ const ui = {
         // Clear existing
         Object.keys(TopologyRenderer.links).forEach(key => TopologyRenderer.removeLink(key));
         Object.keys(TopologyRenderer.nodes).forEach(name => TopologyRenderer.removeNode(name));
+        TopologyRenderer.ipToNode = {};
 
         // Add nodes
         nodes.forEach(node => TopologyRenderer.addNode(node));
@@ -91,7 +92,29 @@ const ui = {
                         TopologyRenderer.zoomReset();
                         break;
                     case 'save':
-                        window.open(`${api.baseUrl}/api/topology`, '_blank');
+                        const fname = prompt('Save as filename:', 'topology.json');
+                        if (fname) {
+                            api.saveTopology(fname).then(() => {
+                                this.showOutputModal('Save Topology', `Topology saved successfully to ${fname}`);
+                            }).catch(err => {
+                                this.showOutputModal('Save Failed', 'Save failed: ' + err.message);
+                            });
+                        }
+                        break;
+                    case 'load':
+                        const file = prompt('Load topology file:', 'topology.json');
+                        if (file) {
+                            api.loadTopology(file).then(() => {
+                                api.getTopology().then(t => {
+                                    this.loadTopology(t);
+                                    this.showOutputModal('Load Topology', `Topology loaded successfully from ${file}`);
+                                }).catch(err => {
+                                    this.showOutputModal('Error', 'Failed to retrieve newly loaded topology: ' + err.message);
+                                });
+                            }).catch(err => {
+                                this.showOutputModal('Load Failed', 'Load failed: ' + err.message);
+                            });
+                        }
                         break;
                 }
             }
@@ -113,7 +136,7 @@ const ui = {
 
         api.createNode(type, name).catch(err => {
             console.error('[UI] Failed to create node:', err);
-            alert('Failed to create node: ' + err.message);
+            this.showOutputModal('Error', 'Failed to create node: ' + err.message);
         });
     },
 
@@ -340,11 +363,11 @@ const ui = {
         if (this.currentTool === 'link') {
             if (!this.linkSource) {
                 this.linkSource = name;
-                alert(`Selected "${name}" as source node. Now click another node to connect them.`);
+                this.showOutputModal('Link Nodes', `Selected "${name}" as source node. Now click another node to connect them.`);
             } else {
                 const target = name;
                 if (this.linkSource === target) {
-                    alert("Cannot link a node to itself.");
+                    this.showOutputModal('Error', "Cannot link a node to itself.");
                     this.linkSource = null;
                     return;
                 }
@@ -375,7 +398,7 @@ const ui = {
                     this.setTool('select');
                 }).catch(err => {
                     console.error('[UI] Failed to create link:', err);
-                    alert('Failed to create link: ' + err.message);
+                    this.showOutputModal('Error', 'Failed to create link: ' + err.message);
                     this.linkSource = null;
                 });
             }
@@ -460,7 +483,7 @@ const ui = {
                         this.deleteNode(name);
                         break;
                     case 'configure-delay':
-                        alert('Configure delay not implemented');
+                        this.showOutputModal('Info', 'Configure delay not implemented');
                         break;
                     case 'delete-link':
                         this.removeLink(epA, epB);
@@ -523,7 +546,7 @@ const ui = {
 
         api.deleteNode(name).catch(err => {
             console.error('[UI] Failed to delete node:', err);
-            alert('Failed to delete node: ' + err.message);
+            this.showOutputModal('Error', 'Failed to delete node: ' + err.message);
         });
     },
 
@@ -532,7 +555,7 @@ const ui = {
 
         api.removeLink(epA, epB).catch(err => {
             console.error('[UI] Failed to remove link:', err);
-            alert('Failed to remove link: ' + err.message);
+            this.showOutputModal('Error', 'Failed to remove link: ' + err.message);
         });
     },
 

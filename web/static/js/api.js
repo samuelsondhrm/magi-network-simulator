@@ -98,6 +98,36 @@ const api = {
         }
     },
 
+    async loadTopology(filename) {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/topology/load`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename })
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (error) {
+            console.error('[API] loadTopology failed:', error);
+            throw error;
+        }
+    },
+
+    async saveTopology(filename) {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/topology/save`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename })
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (error) {
+            console.error('[API] saveTopology failed:', error);
+            throw error;
+        }
+    },
+
     async sendCommand(target, command) {
         try {
             const response = await fetch(`${this.baseUrl}/api/command`, {

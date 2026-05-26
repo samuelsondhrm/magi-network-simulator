@@ -8,6 +8,7 @@ import (
 	"magi/layer2"
 	"magi/layer3"
 	"magi/layer7"
+	"magi/utils"
 	"net/http"
 	"strconv"
 	"strings"
@@ -51,6 +52,8 @@ func (api *APIServer) RegisterRoutes() {
 	http.HandleFunc("/api/topology/unlink", api.handleUnlink)
 	http.HandleFunc("/api/topology/delete", api.handleDelete)
 	http.HandleFunc("/api/topology/position", api.handlePosition)
+	http.HandleFunc("/api/topology/load", api.handleLoad)
+	http.HandleFunc("/api/topology/save", api.handleSave)
 	http.HandleFunc("/api/command", api.handleCommand)
 }
 
@@ -464,6 +467,89 @@ func (api *APIServer) handlePosition(w http.ResponseWriter, r *http.Request) {
 		"status": "position_updated",
 		"name":   req.Name,
 	})
+}
+
+// ─── POST /api/topology/load ──────────────────────────────────────────────
+
+func (api *APIServer) handleLoad(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Filename == "" {
+		errorResponse(w, http.StatusBadRequest, "filename is required")
+		return
+	}
+
+	// Clear current nodes and links first to avoid duplicates/leftovers
+	api.sim.Clear()
+
+	// Load new topology
+	if err := utils.LoadTopology(req.Filename, api.sim); err != nil {
+		errorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Register commands for host nodes
+	for _, n := range api.sim.AllNodes() {
+		if h, ok := n.(*layer3.Host); ok {
+			layer7.RegisterHostCommands(h)
+		}
+	}
+
+	// Spawn goroutines for newly loaded nodes
+	for _, node := range api.sim.AllNodes() {
+		go node.Run()
+	}
+
+	api.publishTopologyChange("load", req.Filename, "topology")
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "loaded", "file": req.Filename})
+}
+
+// ─── POST /api/topology/save ──────────────────────────────────────────────
+
+func (api *APIServer) handleSave(w http.ResponseWriter, r *http.Request) {
+	enableCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		errorResponse(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	var req struct {
+		Filename string `json:"filename"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errorResponse(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Filename == "" {
+		errorResponse(w, http.StatusBadRequest, "filename is required")
+		return
+	}
+
+	if err := utils.SaveTopology(req.Filename, api.sim); err != nil {
+		errorResponse(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "saved", "file": req.Filename})
 }
 
 

@@ -1,1 +1,89 @@
-{"nodes":[{"name":"H1","type":"host","meta":{"default_gateway":"192.168.1.1","ip_address":"192.168.1.10/24"},"position":{"x":120,"y":206}},{"name":"H2","type":"host","meta":{"default_gateway":"10.0.0.1","ip_address":"10.0.0.5/8"},"position":{"x":1104,"y":200}},{"name":"SW1","type":"switch","meta":{"num_ports":"24"},"position":{"x":402,"y":185}},{"name":"R1","type":"router","meta":{},"position":{"x":757,"y":199},"interfaces":[{"name":"port 2","ip":"10.0.0.1","netmask":"255.0.0.0"},{"name":"port 1","ip":"192.168.1.1","netmask":"255.255.255.0"}],"routes":[{"destination":"192.168.1.0/24","gateway":"","interface":"port 1"},{"destination":"10.0.0.0/8","gateway":"","interface":"port 2"}]}],"links":[{"endpoint_a":"H1","endpoint_b":"SW1:1","delay_ms":10},{"endpoint_a":"SW1:24","endpoint_b":"R1:1","delay_ms":5},{"endpoint_a":"H2","endpoint_b":"R1:2","delay_ms":25}]}
+{
+    "nodes": [
+        {
+            "name": "H1",
+            "type": "host",
+            "meta": {
+                "default_gateway": "192.168.1.1",
+                "ip_address": "192.168.1.10/24"
+            },
+            "position": {
+                "x": 120,
+                "y": 206
+            }
+        },
+        {
+            "name": "H2",
+            "type": "host",
+            "meta": {
+                "default_gateway": "10.0.0.1",
+                "ip_address": "10.0.0.5/8"
+            },
+            "position": {
+                "x": 1104,
+                "y": 200
+            }
+        },
+        {
+            "name": "SW1",
+            "type": "switch",
+            "meta": {
+                "num_ports": "24"
+            },
+            "position": {
+                "x": 402,
+                "y": 185
+            }
+        },
+        {
+            "name": "R1",
+            "type": "router",
+            "meta": {},
+            "position": {
+                "x": 757,
+                "y": 199
+            },
+            "interfaces": [
+                {
+                    "name": "port 2",
+                    "ip": "10.0.0.1",
+                    "netmask": "255.0.0.0"
+                },
+                {
+                    "name": "port 1",
+                    "ip": "192.168.1.1",
+                    "netmask": "255.255.255.0"
+                }
+            ],
+            "routes": [
+                {
+                    "destination": "192.168.1.0/24",
+                    "gateway": "",
+                    "interface": "port 1"
+                },
+                {
+                    "destination": "10.0.0.0/8",
+                    "gateway": "",
+                    "interface": "port 2"
+                }
+            ]
+        }
+    ],
+    "links": [
+        {
+            "endpoint_a": "H1",
+            "endpoint_b": "SW1:1",
+            "delay_ms": 10
+        },
+        {
+            "endpoint_a": "SW1:24",
+            "endpoint_b": "R1:1",
+            "delay_ms": 5
+        },
+        {
+            "endpoint_a": "H2",
+            "endpoint_b": "R1:2",
+            "delay_ms": 25
+        }
+    ]
+}

@@ -53,6 +53,35 @@ func New() *Simulator {
 	}
 }
 
+// Clear stops all running nodes and removes all registered nodes and links.
+func (s *Simulator) Clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, n := range s.nodes {
+		if nb, ok := n.(*NodeBase); ok {
+			select {
+			case <-nb.StopChan:
+				// Already closed
+			default:
+				close(nb.StopChan)
+			}
+		} else if bg, ok := n.(interface{ Base() *NodeBase }); ok {
+			nb := bg.Base()
+			if nb != nil {
+				select {
+				case <-nb.StopChan:
+					// Already closed
+				default:
+					close(nb.StopChan)
+				}
+			}
+		}
+	}
+	s.nodes = make(map[string]Node)
+	s.pendingLinks = nil
+	s.realLinks = nil
+}
+
 // AddNode registers a node into the simulator. Overwrites if the name exists.
 func (s *Simulator) AddNode(n Node) {
 	s.mu.Lock()
