@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"magi/core"
@@ -15,7 +16,7 @@ type HTTPServer struct {
 	host    core.Node
 	webRoot string
 	socket  *MagiSocket
-	running bool
+	running atomic.Bool
 }
 
 func NewHTTPServer(host core.Node, webRoot string) *HTTPServer {
@@ -53,7 +54,7 @@ func (s *HTTPServer) Start() error {
 	}
 
 	s.socket = sock
-	s.running = true
+	s.running.Store(true)
 
 	fmt.Printf("[%s] HTTP Server started on port 80, web root: %s\n", s.host.GetName(), s.webRoot)
 
@@ -64,17 +65,17 @@ func (s *HTTPServer) Start() error {
 }
 
 func (s *HTTPServer) Stop() {
-	s.running = false
+	s.running.Store(false)
 	if s.socket != nil {
 		s.socket.Close()
 	}
 }
 
 func (s *HTTPServer) acceptLoop() {
-	for s.running {
+	for s.running.Load() {
 		conn, remoteAddr, err := s.socket.Accept()
 		if err != nil {
-			if !s.running {
+			if !s.running.Load() {
 				return // Berhenti secara wajar jika server di-stop
 			}
 			continue
