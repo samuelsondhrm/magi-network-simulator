@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"magi/core"
 	"magi/event"
+	"magi/layer2"
 	"magi/layer3"
 	"os"
 	"path/filepath"
@@ -170,5 +171,27 @@ func TestSaveLoadTopology_NoDuplicateRoutes(t *testing.T) {
 	node, _ := sim.GetNode("R1")
 	if got := len(node.(*layer3.Router).RoutingTable); got != 1 {
 		t.Errorf("Expected 1 route, got %d", got)
+	}
+}
+
+// TestSaveLoadTopology_VLANs verifies that switch VLAN settings survive a save.
+func TestSaveLoadTopology_VLANs(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "topology.json")
+	sw := layer2.NewSwitch("SW1", nil)
+	sw.ConfigurePort(1, "access", 10)
+	sw.ConfigurePort(2, "trunk", 1)
+
+	sim := core.New()
+	sim.AddNode(sw)
+	if err := SaveTopology(file, sim); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadTopology(file, sim); err != nil {
+		t.Fatal(err)
+	}
+	node, _ := sim.GetNode("SW1")
+	cfg := node.(*layer2.Switch).VLANConfig
+	if len(cfg) != 2 || cfg[1].Mode != "access" || cfg[1].VLANID != 10 || cfg[2].Mode != "trunk" {
+		t.Errorf("VLAN settings lost: %+v", cfg)
 	}
 }

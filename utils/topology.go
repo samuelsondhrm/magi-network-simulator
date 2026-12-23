@@ -382,9 +382,20 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 			meta := node.GetMeta()
 			numPorts := 0
 			fmt.Sscanf(meta["num_ports"], "%d", &numPorts)
+			var vlans []VLANConfig
+			if sw, ok := node.(*layer2.Switch); ok {
+				for port, cfg := range sw.VLANConfig {
+					vlan := VLANConfig{Port: port, Mode: cfg.Mode}
+					if cfg.Mode == "access" {
+						vlan.VLANID = &cfg.VLANID
+					}
+					vlans = append(vlans, vlan)
+				}
+			}
 			tf.Switches = append(tf.Switches, SwitchConfig{
 				Name:     node.GetName(),
 				NumPorts: numPorts,
+				VLANs:    vlans,
 			})
 
 		case core.NodeTypeRouter:
