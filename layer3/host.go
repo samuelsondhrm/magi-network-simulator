@@ -568,7 +568,7 @@ func (h *Host) handleUDP(ipPkt *IPPacket) {
 	}
 
 	// Validate UDP checksum
-	if !layer4.ValidateUDPChecksum(ipPkt.SourceIP, h.IPAddress, ipPkt.Payload) {
+	if !layer4.ValidateUDPChecksum(ipPkt.SourceIP, ipPkt.DestIP, ipPkt.Payload) {
 		fmt.Printf("[%s] UDP datagram dari %s:%d di-drop: checksum tidak valid\n", h.GetName(), ipPkt.SourceIP, dg.SrcPort)
 		return
 	}
@@ -995,6 +995,16 @@ func (h *Host) doUDPListen(portStr string) string {
 
 // GetIPAddress returns the host's IP address.
 func (h *Host) GetIPAddress() string { return h.IPAddress }
+
+// SetIPConfig replaces the host's IP address, prefix length, and default gateway.
+func (h *Host) SetIPConfig(ip string, prefixLen int, gateway string) {
+	h.IPAddress = ip
+	h.SubnetMask = fmt.Sprintf("/%d", prefixLen)
+	h.DefaultGateway = gateway
+	meta := h.GetMeta()
+	meta["ip_address"] = ip + h.SubnetMask
+	meta["default_gateway"] = gateway
+}
 
 // GetBus returns the host's event bus.
 func (h *Host) GetBus() *event.Bus { return h.bus }

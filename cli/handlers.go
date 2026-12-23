@@ -271,7 +271,7 @@ func validateNodeCommand(node core.Node, verb string, args []string) error {
 
 	hostOnly := map[string]bool{
 		"ping": true, "traceroute": true, "tcp_connect": true,
-		"http_get": true, "http_server": true, "dhcp_discover": true,
+		"http_get": true, "http_server": true, "dhcp_discover": true, "dhcp_server": true,
 		"dns_server": true, "dns_resolve": true,
 		"udp_send": true, "udp_listen": true,
 	}
@@ -331,6 +331,10 @@ func validateHostCommand(verb string, args []string) error {
 		if len(args) == 0 || (args[0] != "start" && args[0] != "stop") {
 			return fmt.Errorf("usage: <host> http_server start [file] | <host> http_server stop")
 		}
+	case "dhcp_server":
+		if len(args) == 0 || (args[0] != "start" && args[0] != "stop") {
+			return fmt.Errorf("usage: <host> dhcp_server start <ip1> [ip2 ...] | <host> dhcp_server stop")
+		}
 	case "dhcp_discover":
 		if len(args) != 0 {
 			return fmt.Errorf("usage: <host> dhcp_discover (no extra arguments)")
@@ -382,6 +386,8 @@ Magi System — Available Commands
     <host> dns_server start [rec]  Start a DNS server (records: domain=ip)
     <host> dns_server stop           Stop the DNS server
     <host> dns_resolve <domain>      Resolve a domain via DNS
+    <host> dhcp_server start <ip...> Start a DHCP server with an IP pool
+    <host> dhcp_server stop          Stop the DHCP server
     <host> dhcp_discover             Request IP allocation from DHCP server
     <host> udp_send <ip> <port> <msg> Send a UDP datagram
     <host> udp_listen <port>         Listen for incoming UDP datagrams

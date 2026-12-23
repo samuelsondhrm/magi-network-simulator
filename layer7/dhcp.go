@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"magi/core"
+	"magi/layer3"
+	"math/bits"
 	"sync"
 	"time"
 	"strings"
@@ -205,6 +207,10 @@ func (s *DHCPServer) handleDiscover(msg *DHCPMessage, srcIP string, srcPort int)
 	if serverIP == "" {
 		serverIP = "0.0.0.0"
 	}
+	gateway := s.host.GetMeta()["default_gateway"]
+	if gateway == "" {
+		gateway = serverIP
+	}
 
 	offer := &DHCPMessage{
 		MessageType: DHCPOffer,
@@ -212,7 +218,7 @@ func (s *DHCPServer) handleDiscover(msg *DHCPMessage, srcIP string, srcPort int)
 		ClientMAC:   msg.ClientMAC,
 		OfferedIP:   offeredIP,
 		SubnetMask:  "255.255.255.0",
-		Gateway:     serverIP,
+		Gateway:     gateway,
 		DNS:         serverIP,
 		LeaseTime:   86400,
 	}
@@ -272,12 +278,10 @@ func (c *DHCPClient) Discover() (string, error) {
 		return "", fmt.Errorf("dhcp_client: failed to bind: %w", err)
 	}
 
-	mac := c.host.GetMeta()["MAC"]
-	if mac == "" {
-		var b [6]byte
-		rand.Read(b[:])
-		b[0] = (b[0] | 2) & 0xfe
-		mac = fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
+	host := c.host.(*layer3.Host) // NewSocket only accepts hosts
+	iface := host.Base().Interfaces[1]
+	if iface == nil {
+		return "", fmt.Errorf("dhcp_client: %s has no network interface", host.GetName())
 	}
 
 	var xidBytes [4]byte
@@ -287,7 +291,7 @@ func (c *DHCPClient) Discover() (string, error) {
 	discover := &DHCPMessage{
 		MessageType: DHCPDiscover,
 		XID:         xid,
-		ClientMAC:   mac,
+		ClientMAC:   iface.MACAddress,
 	}
 
 	err = socket.SendTo("255.255.255.255", 67, discover.ToBytes())
@@ -350,11 +354,9 @@ func (c *DHCPClient) Discover() (string, error) {
 
 	select {
 	case ack := <-ackChan:
-		meta := c.host.GetMeta()
-		meta["IP"] = ack.OfferedIP
-		if ack.Gateway != "" && ack.Gateway != "0.0.0.0" {
-			meta["Gateway"] = ack.Gateway
-		}
+		mask, _ := parseIPv4(ack.SubnetMask)
+		host.SetIPConfig(ack.OfferedIP, bits.OnesCount32(binary.BigEndian.Uint32(mask[:])), ack.Gateway)
+		host.GetMeta()["dns_server"] = ack.DNS
 		return ack.OfferedIP, nil
 	case <-time.After(2 * time.Second):
 		return "", fmt.Errorf("dhcp_client: timeout waiting for ack")

@@ -209,10 +209,37 @@ func TestWire_DNS_EndToEnd(t *testing.T) {
 	}
 }
 
-// Note: Full DHCP end-to-end (DORA broadcast) requires the simulator to route
-// 255.255.255.255 broadcast frames at layer3, which is not yet supported.
-// The timeout path (TestWire_DHCP_Discover_Timeout) verifies the client
-// wiring. Server start/stop is covered by TestWire_DHCP_ServerStartStop.
+// TestWire_DHCP_EndToEnd verifies that DHCP configures the client and that the
+// client can use the DNS server it received.
+func TestWire_DHCP_EndToEnd(t *testing.T) {
+	bus := event.NewBus()
+	server := layer3.NewHost("DHCP_Server", "10.0.0.1/24", "10.0.0.254", bus)
+	client := layer3.NewHost("DHCP_Client", "0.0.0.0/24", "", bus)
+	ifaceS := core.NewInterface(server, 1)
+	ifaceC := core.NewInterface(client, 1)
+	server.Base().AddInterface(1, ifaceS)
+	client.Base().AddInterface(1, ifaceC)
+	core.NewLink(ifaceS, ifaceC, 0)
+	for _, h := range []*layer3.Host{server, client} {
+		RegisterHostCommands(h)
+		go h.Run()
+		defer close(h.Base().StopChan)
+	}
+
+	sendHostCommand(t, server, "dhcp_server start 10.0.0.50 10.0.0.51")
+	for i := 0; i < 2; i++ { // the same client keeps its address
+		if resp := sendHostCommand(t, client, "dhcp_discover"); !strings.Contains(resp, "10.0.0.50") {
+			t.Fatalf("unexpected DHCP response: %s", resp)
+		}
+	}
+	if client.IPAddress != "10.0.0.50" || client.SubnetMask != "/24" || client.DefaultGateway != "10.0.0.254" {
+		t.Errorf("client not configured: %s%s via %s", client.IPAddress, client.SubnetMask, client.DefaultGateway)
+	}
+	sendHostCommand(t, server, "dns_server start www.magi.nerv=10.0.0.1")
+	if resp := sendHostCommand(t, client, "dns_resolve www.magi.nerv"); !strings.Contains(resp, "www.magi.nerv → 10.0.0.1") {
+		t.Errorf("unexpected resolve response: %s", resp)
+	}
+}
 
 // TestWire_HTTP_URLAndFile verifies that http_get accepts a full URL with a path
 // and that http_server serves the file it was started with.
