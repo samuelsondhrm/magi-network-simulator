@@ -11,6 +11,8 @@ import (
 	"magi/cli"
 	"magi/core"
 	"magi/event"
+	"magi/layer3"
+	"magi/layer7"
 	"magi/utils"
 	"magi/web"
 	"os"
@@ -44,6 +46,9 @@ func main() {
 
 	// Spawn goroutine per node (Concurrent Engine)
 	for _, node := range sim.AllNodes() {
+		if h, ok := node.(*layer3.Host); ok {
+			layer7.RegisterHostCommands(h)
+		}
 		go node.Run()
 	}
 
