@@ -1,5 +1,5 @@
 const api = {
-    baseUrl: 'http://localhost:8080',
+    baseUrl: '',
 
     async getTopology() {
         try {

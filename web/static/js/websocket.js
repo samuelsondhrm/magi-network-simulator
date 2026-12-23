@@ -14,7 +14,7 @@ const WSClient = {
     },
 
     connect() {
-        this.ws = new WebSocket('ws://localhost:8080/ws');
+        this.ws = new WebSocket(`ws://${location.host}/ws`);
 
         this.ws.onopen = () => {
             console.log('[WS] Connected');
