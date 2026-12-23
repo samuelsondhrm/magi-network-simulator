@@ -226,19 +226,8 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 					if port == 0 {
 						port = 1
 					}
-					cidr := fmt.Sprintf("%s/%d", ri.IP, maskToPrefixLen(ri.Netmask))
-					found := false
-					for _, entry := range router.RoutingTable {
-						if entry.DestNetwork == cidr && entry.OutInterface == port {
-							found = true
-							break
-						}
-					}
-					if !found && ri.IP != "" && ri.Netmask != "" {
-						netAddr, pfxLen := networkFromCIDR(cidr)
-						if netAddr != "" {
-							router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", port)
-						}
+					if ri.IP != "" && ri.Netmask != "" {
+						addConnectedRoute(router, fmt.Sprintf("%s/%d", ri.IP, maskToPrefixLen(ri.Netmask)), port)
 					}
 				}
 
@@ -305,10 +294,7 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 			}
 
 			for _, ri := range r.Interfaces {
-				netAddr, pfxLen := networkFromCIDR(ri.IPAddress)
-				if netAddr != "" {
-					router.AddRoute(fmt.Sprintf("%s/%d", netAddr, pfxLen), pfxLen, "", ri.Port)
-				}
+				addConnectedRoute(router, ri.IPAddress, ri.Port)
 			}
 
 			sim.AddNode(router)
@@ -462,6 +448,22 @@ func SaveTopology(filename string, sim *core.Simulator) error {
 }
 
 // ─── Helper functions for router setup ────────────────────────────────────────
+
+// addConnectedRoute adds the route for the network of a router interface,
+// unless the routing table already has it.
+func addConnectedRoute(router *layer3.Router, cidr string, port int) {
+	netAddr, pfxLen := networkFromCIDR(cidr)
+	if netAddr == "" {
+		return
+	}
+	dest := fmt.Sprintf("%s/%d", netAddr, pfxLen)
+	for _, entry := range router.RoutingTable {
+		if entry.DestNetwork == dest && entry.OutInterface == port {
+			return
+		}
+	}
+	router.AddRoute(dest, pfxLen, "", port)
+}
 
 // splitCIDRUtil splits "192.168.1.1/24" → ("192.168.1.1", "/24").
 func splitCIDRUtil(cidr string) (string, string) {

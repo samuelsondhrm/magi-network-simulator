@@ -6,6 +6,7 @@ import (
 	"magi/event"
 	"magi/layer3"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -144,5 +145,30 @@ func TestSaveLoadTopology_RouterData(t *testing.T) {
 	// Check loaded routing table
 	if len(loadedRouter.RoutingTable) < 2 {
 		t.Errorf("Expected at least 2 routes after load, got %d", len(loadedRouter.RoutingTable))
+	}
+}
+
+// TestSaveLoadTopology_NoDuplicateRoutes verifies that connected routes are not
+// added again on every save and load.
+func TestSaveLoadTopology_NoDuplicateRoutes(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "topology.json")
+	router := layer3.NewRouter("R1", nil)
+	iface := getOrCreateInterface(router, 1)
+	iface.IPAddress = "192.168.1.1"
+	iface.SubnetMask = "255.255.255.0"
+
+	sim := core.New()
+	sim.AddNode(router)
+	for i := 0; i < 3; i++ {
+		if err := SaveTopology(file, sim); err != nil {
+			t.Fatal(err)
+		}
+		if err := LoadTopology(file, sim); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, _ := sim.GetNode("R1")
+	if got := len(node.(*layer3.Router).RoutingTable); got != 1 {
+		t.Errorf("Expected 1 route, got %d", got)
 	}
 }
