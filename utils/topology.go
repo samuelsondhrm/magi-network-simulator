@@ -148,6 +148,8 @@ func LoadTopology(filename string, sim *core.Simulator) error {
 		return fmt.Errorf("topology: invalid JSON in '%s': %w", filename, err)
 	}
 
+	sim.Clear() // the file replaces the current topology; keep it when the file is unreadable
+
 	bus := sim.Bus // may be nil if called before bus is attached
 
 	var numHosts, numSwitches, numRouters, numLinks int

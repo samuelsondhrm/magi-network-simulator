@@ -495,10 +495,7 @@ func (api *APIServer) handleLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear current nodes and links first to avoid duplicates/leftovers
-	api.sim.Clear()
-
-	// Load new topology
+	// Load new topology (replaces the current one)
 	if err := utils.LoadTopology(req.Filename, api.sim); err != nil {
 		errorResponse(w, http.StatusInternalServerError, err.Error())
 		return
