@@ -288,6 +288,9 @@ const TopologyRenderer = {
         this.layer.add(line);
         this.layer.add(delayLabel);
         this.layer.add(hitLine);
+        // Keep links below the nodes, so a click on a node reaches the node
+        hitLine.moveToBottom();
+        line.moveToBottom();
 
         this._updateLinkPosition(line, delayLabel, hitLine, groupA, groupB);
 
