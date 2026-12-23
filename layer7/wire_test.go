@@ -213,3 +213,37 @@ func TestWire_DNS_EndToEnd(t *testing.T) {
 // 255.255.255.255 broadcast frames at layer3, which is not yet supported.
 // The timeout path (TestWire_DHCP_Discover_Timeout) verifies the client
 // wiring. Server start/stop is covered by TestWire_DHCP_ServerStartStop.
+
+// TestWire_HTTP_URLAndFile verifies that http_get accepts a full URL with a path
+// and that http_server serves the file it was started with.
+func TestWire_HTTP_URLAndFile(t *testing.T) {
+	bus := event.NewBus()
+	server := layer3.NewHost("Web", "192.168.1.10/24", "", bus)
+	client := layer3.NewHost("Browser", "192.168.1.11/24", "", bus)
+	ifaceS := core.NewInterface(server, 1)
+	ifaceC := core.NewInterface(client, 1)
+	server.Base().AddInterface(1, ifaceS)
+	client.Base().AddInterface(1, ifaceC)
+	core.NewLink(ifaceS, ifaceC, 0)
+	for _, h := range []*layer3.Host{server, client} {
+		RegisterHostCommands(h)
+		go h.Run()
+		defer close(h.Base().StopChan)
+	}
+
+	sendHostCommand(t, server, "http_server start wire.go")
+	for url, want := range map[string]string{
+		"192.168.1.10":                     "package layer7",
+		"http://192.168.1.10/":             "package layer7",
+		"http://192.168.1.10/missing.html": "404 Not Found",
+		"http://192.168.1.10/../../go.mod": "404 Not Found",
+	} {
+		if resp := sendHostCommand(t, client, "http_get "+url); !strings.Contains(resp, want) {
+			t.Errorf("http_get %s: want %q, got: %.120s", url, want, resp)
+		}
+	}
+	sendHostCommand(t, server, "http_server stop")
+	if resp := sendHostCommand(t, server, "http_server start ../go.mod"); !strings.Contains(resp, "outside the working directory") {
+		t.Errorf("file outside the working directory was accepted: %s", resp)
+	}
+}
