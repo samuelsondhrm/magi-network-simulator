@@ -83,7 +83,7 @@ func (e *Engine) Enable() {
 	}
 	e.enabled = true
 	e.updateTicker = time.NewTicker(DefaultUpdateTimer * time.Second)
-	go e.timerLoop()
+	go e.timerLoop(e.updateTicker.C, e.stopCh)
 	e.publishEvent("RIP enabled on " + e.router.GetName())
 }
 
@@ -123,12 +123,13 @@ func (e *Engine) SetNeighbors(neighbors map[int][]string) {
 
 // ── Timer Loop ──────────────────────────────────────────────────────────────
 
-func (e *Engine) timerLoop() {
+// The channels are passed in because Disable and Enable replace the fields.
+func (e *Engine) timerLoop(tick <-chan time.Time, stop <-chan struct{}) {
 	for {
 		select {
-		case <-e.updateTicker.C:
+		case <-tick:
 			e.sendFullUpdate()
-		case <-e.stopCh:
+		case <-stop:
 			return
 		}
 	}
