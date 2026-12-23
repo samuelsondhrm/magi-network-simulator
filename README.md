@@ -1,42 +1,113 @@
-# MAGI System: OSI Layer Network Simulator
+# MAGI Network Simulator
 
-**_(Silahkan merombak file README.md ini sepuasnya kalian)_**
+A network simulator written in Go that builds Ethernet, IP, TCP, UDP, and application protocols from scratch, with a live web dashboard.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/TomaszRewak/MAGI/master/examples/example_1.gif" width=800/>
+  <img src="docs/preview.gif" alt="The dashboard shows a network with two switches and two routers while a ping and a traceroute run" width="860">
 </p>
 
-**STATUS: DARURAT LEVEL 1 (SITUASI MERAH)**
+It does not use the network API of the operating system for the simulated traffic. Every device runs in its own goroutine, and packets move between devices as raw bytes.
 
-**LOKASI: Markas Besar NERV, Tokyo-3 (Geofront)**
+Course project for IF2230 Computer Networks, ITB.
 
-Malaikat ke-11, Ireul, telah menginfeksi dan menghancurkan seluruh protokol komunikasi standar NERV. Komandan Ikari telah memberikan mandat mutlak: kru teknis elit Divisi Jaringan harus membangun kembali seluruh sistem komunikasi MAGI dari titik nol. Kehancuran Tokyo-3 menanti jika ada satu _bit_ saja yang salah dalam implementasi ini.
+## Features
 
-## Prerequisites & Setup
+- **Data link layer:** Ethernet frames, ARP, and switches with a MAC table and VLANs
+- **Network layer:** IPv4 with checksum and TTL, longest prefix match routing, inter-VLAN routing, ICMP, and RIPv2
+- **Transport layer:** UDP and a TCP state machine with handshake, retransmission, and teardown
+- **Application layer:** a socket-style API (`MagiSocket`) with HTTP, DNS, and DHCP on top of it
+- **Web dashboard:** topology view, live event log, and buttons to run commands
+- **Topology files:** save and load a network as JSON
 
-- **Bahasa Pemrograman:** [Go (Golang)](https://go.dev/) v1.22+
-- **Setup:**
-    1. Pastikan Go sudah terinstal di sistem Anda.
-    2. Jalankan `go mod tidy` untuk mengunduh _dependencies_ (seperti `gorilla/websocket`).
-    3. Simulator ini tidak menggunakan API jaringan bawaan OS sesuai spesifikasi tugas.
+## How to run
 
-## Cara Menjalankan Program
+You need [Go](https://go.dev/) 1.22 or newer.
 
-- **Menjalankan CLI:** Gunakan perintah `make run` atau `./run.sh` di root repository.
-- **Interactive Mode:** Program akan masuk ke mode _interactive prompt_ (contoh: `Magi>`).
-- **Topologi:** File `topology.json` akan dimuat secara otomatis saat startup jika tersedia.
-- **Web Dashboard:** Setelah dijalankan, visualisasi dapat diakses melalui [http://localhost:8080](http://localhost:8080).
+```bash
+make run
+```
 
-## Daftar Periksa Pencapaian (Milestones)
+Without `make`, use `go run main.go`.
 
-Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelompok kalian selesaikan:
+The program loads `topology.json` and opens a `Magi>` prompt. The dashboard is at <http://localhost:8080>.
 
-- [x] **Milestone 0: Fondasi Simulasi** - Pembuatan kelas fisik (_Interface_, _Link_), struktur dasar _Packet_ yang mendukung konversi ke _byte_ mentah, dan memuat topologi JSON.
-- [x] **Milestone 1: Data Link Layer (L2)** - Implementasi _Ethernet Frame_, logika _Switching_ (_VLAN-aware_), dan antrean IP Packet menggunakan _ARP Cache_.
-- [x] **Milestone 2: Network Layer (L3)** - Implementasi resolusi _Longest Prefix Match Routing_, _Inter-VLAN Routing_, modifikasi parameter TTL, kalkulasi _Checksum_ IPv4, dan pengiriman _ICMP Error Messages_.
-- [x] **Milestone 3: Transport Layer (L4)** - Penyusunan _State Machine_ TCP (_3-Way Handshake_, _Receive Buffers_, _4-Way Teardown_), protokol UDP, dan kalkulasi _Pseudo-Header_.
-- [x] **Milestone 4: Application Layer (L7)** - Pembuatan _Wrapper API_ `MagiSocket` untuk mengabstraksi komunikasi OS, serta perakitan layanan mandiri DHCP, DNS, dan server HTTP.
-- [x] **Milestone 5: Fitur Bonus** - RIPv2 (+5), Concurrent Engine (+15) — sudah menjadi fondasi arsitektur. Web Dashboard (+8) tersedia sebagai visualisasi.
+Try this with the included topology:
+
+```
+H1 ping 10.0.0.5
+H1 traceroute 10.0.0.5
+R1 route
+```
+
+Run the tests with `go test ./...`.
+
+## Project structure
+
+```text
+.
+├── main.go          Entry point
+├── topology.json    Example network
+├── cli/             Interactive prompt and commands
+├── core/            Simulator, nodes, interfaces, and links
+├── event/           Event bus for the dashboard and logs
+├── layer2/          Ethernet, ARP, and switch
+├── layer3/          IPv4, ICMP, host, and router
+├── layer4/          TCP and UDP
+├── layer7/          MagiSocket, HTTP, DNS, and DHCP
+├── rip/             RIPv2
+├── utils/           Topology loader
+└── web/             Dashboard server and page
+```
+
+## Perintah CLI Tersedia
+
+### Host Commands
+
+```
+<host> ping <ip>                    # ICMP Echo Request
+<host> traceroute <ip>             # Hop-by-hop trace
+<host> tcp_connect <ip> <port>     # TCP 3-way handshake
+<host> http_get <url>              # HTTP GET via MagiSocket
+<host> http_server start [file]    # Start HTTP server on port 80
+<host> http_server stop            # Stop HTTP server
+<host> dns_server start [rec]      # Start DNS server (domain=ip)
+<host> dns_server stop             # Stop DNS server
+<host> dns_resolve <domain>        # Resolve domain via DNS
+<host> dhcp_server start <ip> ...   # Start DHCP server with an IP pool
+<host> dhcp_server stop            # Stop DHCP server
+<host> dhcp_discover               # DHCP DORA request
+<host> udp_send <ip> <port> <msg>  # Send UDP datagram
+<host> udp_listen <port>           # Listen for UDP
+<host> arp                         # Show ARP cache
+```
+
+### Router Commands
+
+```
+<router> route                     # Show static routing table
+<router> rip enable                # Enable RIPv2 dynamic routing
+<router> rip disable               # Disable RIPv2
+<router> rip neighbors <ip> ...  # Set RIPv2 neighbors
+<router> rip status                # Show RIPv2 learned routes
+<router> arp                       # Show ARP cache
+```
+
+### Switch Commands
+
+```
+<switch> mac                       # Show MAC address table
+```
+
+### Topology Commands
+
+```
+create <host|router|switch> <name> # Create node
+link <device1> <device2>           # Connect devices
+unlink <device1> <device2>         # Disconnect devices
+topology                           # Show topology
+save [filename]                    # Save to JSON
+load [filename]                    # Load from JSON
+```
 
 ## Pembagian Tugas
 
@@ -47,7 +118,7 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 | **Samuelson Dharmawan Tanuraharja (13524001)** | `packet.go`, `node.go`, Packet interface + Node base                                      |
 | **Mikhael Benrael Tampubolon (13524009)**      | `web/server.go`, WebSocket server skeleton                                                |
 | **Nicholas Wise Saragih Sumbayak (13524037)**  | `main.go` + `cli.go`, `Makefile` + `topology.go`, Entry point + CLI loop + JSON save/load |
-| **Muhammad Jordan Ferimeison (13524047) **     | `interface.go`, `link.go`, Channel-based Interface + Link (goroutine delay)               |
+| **Muhammad Jordan Ferimeison (13524047)**     | `interface.go`, `link.go`, Channel-based Interface + Link (goroutine delay)               |
 | **Miguel Rangga Deardo Sinaga (13524069)**     | `event/bus.go`, Pub/sub event bus (SimEvent chan)                                         |
 
 ### Milestone 1
@@ -85,51 +156,3 @@ Centang (_checklist_) kotak di bawah ini sesuai dengan _layer_ yang telah kelomp
 | Anggota                                       | Tugas                                                                                                    |
 | :-------------------------------------------- | :------------------------------------------------------------------------------------------------------- |
 | **Nicholas Wise Saragih Sumbayak (13524037)** | `rip/rip.go` + `rip/rip_engine.go`, RIPv2 implementation: packet format, engine, router integration, CLI |
-
-## Perintah CLI Tersedia
-
-### Host Commands
-
-```
-<host> ping <ip>                    # ICMP Echo Request
-<host> traceroute <ip>             # Hop-by-hop trace
-<host> tcp_connect <ip> <port>     # TCP 3-way handshake
-<host> http_get <url>              # HTTP GET via MagiSocket
-<host> http_server start [file]    # Start HTTP server on port 80
-<host> http_server stop            # Stop HTTP server
-<host> dns_server start [rec]      # Start DNS server (domain=ip)
-<host> dns_server stop             # Stop DNS server
-<host> dns_resolve <domain>        # Resolve domain via DNS
-<host> dhcp_discover               # DHCP DORA request
-<host> udp_send <ip> <port> <msg>  # Send UDP datagram
-<host> udp_listen <port>           # Listen for UDP
-<host> arp                         # Show ARP cache
-```
-
-### Router Commands
-
-```
-<router> route                     # Show static routing table
-<router> rip enable                # Enable RIPv2 dynamic routing
-<router> rip disable               # Disable RIPv2
-<router> rip neighbors <ip> ...  # Set RIPv2 neighbors
-<router> rip status                # Show RIPv2 learned routes
-<router> arp                       # Show ARP cache
-```
-
-### Switch Commands
-
-```
-<switch> mac                       # Show MAC address table
-```
-
-### Topology Commands
-
-```
-create <host|router|switch> <name> # Create node
-link <device1> <device2>           # Connect devices
-unlink <device1> <device2>         # Disconnect devices
-topology                           # Show topology
-save [filename]                    # Save to JSON
-load [filename]                    # Load from JSON
-```
