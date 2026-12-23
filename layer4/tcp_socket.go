@@ -498,6 +498,8 @@ func (s *TCPSocket) handleSynRcvd(seg *TCPSegment) {
 		return
 	}
 
+	s.handleAck(seg.AckNum)
+
 	s.nextExpected = s.ackNum // first data byte expected
 	s.setState(StateEstablished)
 

@@ -613,6 +613,12 @@ func TestTCPStateMachine_ThreeWayHandshake(t *testing.T) {
 	if child.GetState() != StateEstablished {
 		t.Fatalf("child state after ACK: want ESTABLISHED, got %s", child.GetState())
 	}
+	child.mu.Lock()
+	unacked := len(child.unackedSegments)
+	child.mu.Unlock()
+	if unacked != 0 {
+		t.Fatalf("SYN-ACK would be retransmitted after the handshake: %d unacked segments", unacked)
+	}
 
 	// Child should have been moved to acceptQueue
 	select {
