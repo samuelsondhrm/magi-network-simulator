@@ -423,7 +423,7 @@ func (s *MagiSocket) RecvFrom(bufSize int) (data []byte, srcIP string, srcPort i
 // Close shuts down the socket and releases all resources.
 //
 // For SOCK_STREAM listeners: unregisters the listener from the host.
-// For SOCK_STREAM connections: initiates TCP 4-way teardown.
+// For SOCK_STREAM connections: initiates TCP 4-way teardown in the background.
 // For SOCK_DGRAM: unregisters the UDP handler from the host.
 func (s *MagiSocket) Close() error {
 	s.mu.Lock()
@@ -442,11 +442,15 @@ func (s *MagiSocket) Close() error {
 
 		if isListener {
 			s.host.UnregisterTCPListener(uint16(localPort))
-		} else if connKey != "" {
-			s.host.UnregisterTCPConnection(connKey)
-		}
-		if tcpSock != nil && !isListener {
-			return tcpSock.Close()
+		} else if tcpSock != nil {
+			// Keep the connection registered until teardown ends, so the peer's
+			// ACK and FIN still reach this socket.
+			go func() {
+				tcpSock.Close()
+				if connKey != "" {
+					s.host.UnregisterTCPConnection(connKey)
+				}
+			}()
 		}
 		return nil
 	}
